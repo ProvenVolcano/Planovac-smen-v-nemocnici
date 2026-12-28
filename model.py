@@ -10,6 +10,8 @@ OBDOBI = {
 }
 
 
+DNY = ["po", "ut", "st", "ct", "pa", "so", "ne"]
+
 def max_sluzeb(model, p):
     """Lékař má v jednom dni / týdnu / celém období nejvýše 'pocet' služeb."""
     jmena = model.lekari if p["lekar"] == "*" else [p["lekar"]]
@@ -26,8 +28,28 @@ def max_sluzeb(model, p):
     return plati
 
 
+def nedostupnost(model, p):
+    """Lékař nesmí sloužit v uvedené dny týdne."""
+    if set(p) != {"typ", "lekar", "dny"}:  # kontrola klicu
+        raise ValueError("Nedostupnost má mít klíče: typ, lekar, dny")
+    if p["lekar"] not in model.lekari:
+        raise ValueError(f"Neznámý lékař: {p['lekar']}")
+    if not set(p["dny"]) <= set(DNY):
+        raise ValueError(f"Dny zadávej jako: {', '.join(DNY)}")
+    # Pro každý slot předem: je to den, kdy lékař nemůže?
+    zakazano = [DNY[den.weekday()] in p["dny"] for den, _ in model.sloty]
+
+    def plati(rozvrh):
+        # Starší sloty už prošly, stačí zkontrolovat poslední.
+        posledni = len(rozvrh) - 1
+        return not (zakazano[posledni] and p["lekar"] in rozvrh[posledni])
+
+    return plati
+
+
 # Nové pravidlo = nová funkce a jeden řádek zde.
-PRAVIDLA = {"max_sluzeb": max_sluzeb}
+PRAVIDLA = {"max_sluzeb": max_sluzeb,
+            "nedostupnost": nedostupnost}
 
 
 class Model:

@@ -8,8 +8,6 @@ from vystup import uloz
 
 NAPOVEDA = ("load <soubor> | start [počet procesů] [limit N] [timeout sekundy] | status | pause | resume | restart | "
             "show <číslo> | save <soubor> | exit")
-MAX_OVERENI = 2_000_000  # víc kombinací už by hrubá síla počítala příliš dlouho
-
 
 def ukaz(model, rozvrh):
     for (den, smena), skupina in zip(model.sloty, rozvrh):
