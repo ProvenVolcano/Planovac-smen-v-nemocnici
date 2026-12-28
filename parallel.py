@@ -17,7 +17,7 @@ class Konec(Exception):
     """Vyskočí z rekurze, když má worker skončit."""
 
 
-def worker(cislo, data, ukoly, vysledky, bezi, stop, stav):
+def worker(cislo, data, ukoly, vysledky, bezi, stop, stav, limit, prideleno):
     """Kód jednoho procesu. Bere úlohy z fronty, dokud nedostane None."""
     signal.signal(signal.SIGINT, signal.SIG_IGN)  # Ctrl+C řeší jen hlavní proces
     model = Model(data)  # funkce pravidel nejdou poslat, každý si je vytvoří
@@ -38,6 +38,14 @@ def worker(cislo, data, ukoly, vysledky, bezi, stop, stav):
                 break
             ukol[cislo], prefix = uloha
             for rozvrh in res(model, prefix, kontrola=kontrola):
+                if limit:
+                    # Pod zámkem, aby dva procesy nezabraly totéž poslední místo.
+                    with prideleno.get_lock():
+                        if prideleno.value >= limit:
+                            raise Konec
+                        prideleno.value += 1
+                        if prideleno.value == limit:
+                            stop.set()  # limit je naplněn, končí všichni
                 nalezeno[cislo] += 1
                 if odeslano < MAX_ULOZIT:
                     davka.append(rozvrh)
@@ -56,7 +64,10 @@ def worker(cislo, data, ukoly, vysledky, bezi, stop, stav):
 class Vypocet:
     """Jeden běh hledání. Žije v hlavním procesu."""
 
-    def __init__(self, data, pocet):
+    def __init__(self, data, pocet, limit=None, timeout=None):
+        self.limit, self.timeout = limit, timeout
+        self.vyprsel = False
+        self.zamek = threading.Lock()  # čas mění i čte hlavní a sběrací vlákno
         model = Model(data)
         # Prohlubujeme prefixy, dokud není dost úloh pro rovnoměrné rozdělení.
         for hloubka in range(1, len(model.sloty) + 1):
@@ -70,6 +81,8 @@ class Vypocet:
         # Sdílená pole bez zámku: do každého prvku zapisuje jediný proces.
         self.stav_workeru = [ctx.Array("q", pocet, lock=False) for _ in range(4)]
         self.pocet_uloh = len(prefixy)
+        self.prideleno = ctx.Value("q", 0)  # počítadlo pro LIMIT, má vlastní zámek
+        self.ukoly.cancel_join_thread()  # po stopu mohou úlohy zůstat ve frontě
         for uloha in enumerate(prefixy, 1):
             self.ukoly.put(uloha)
         for _ in range(pocet):
@@ -77,7 +90,8 @@ class Vypocet:
         self.procesy = [
             ctx.Process(target=worker, daemon=True,
                         args=(i, data, self.ukoly, self.vysledky,
-                              self.bezi, self.stop, self.stav_workeru))
+                              self.bezi, self.stop, self.stav_workeru,
+                              limit, self.prideleno))
             for i in range(pocet)]
         self.reseni = []
         self.stav = "běží"
@@ -91,12 +105,17 @@ class Vypocet:
         """Vlákno hlavního procesu: vybírá výsledky, aby se fronta neplnila."""
         zbyva = len(self.procesy)
         while zbyva:
+            if (self.timeout and self.stav == "běží" and not self.stop.is_set()
+                    and self.doba() >= self.timeout):
+                self.vyprsel = True
+                self.stop.set()
             try:
                 druh, obsah = self.vysledky.get(timeout=0.2)
             except Empty:
                 if any(p.exitcode not in (None, 0) for p in self.procesy):
                     self.stav = "chyba: některý proces spadl"
                     self._zabij()
+                    self._oznam(self.stav)
                     return
                 continue
             if druh == "davka":
@@ -106,10 +125,21 @@ class Vypocet:
         for proces in self.procesy:
             proces.join()
         self.reseni.sort()  # pořadí pak nezávisí na tom, kdo byl rychlejší
-        if self.bezi.is_set():
-            self.cas += time.monotonic() - self.od
-        self.stav = "ukončeno" if self.stop.is_set() else "hotovo"
-        print(f"\n[{self.stav}: {self.nalezeno()} rozpisů za {self.cas:.1f} s]")
+        with self.zamek:
+            if self.stav == "běží":
+                self.cas += time.monotonic() - self.od
+            if self.vyprsel:
+                self.stav = "timeout"
+            elif self.limit and self.prideleno.value >= self.limit:
+                self.stav = "limit"
+            else:
+                self.stav = "ukončeno" if self.stop.is_set() else "hotovo"
+        self._oznam(f"{self.stav}: {self.nalezeno()} rozpisů za {self.cas:.1f} s")
+
+    def _oznam(self, text):
+        """Hlášení z vlákna na pozadí, zatímco hlavní vlákno čeká v input()."""
+        # flush: jinak může text zůstat v bufferu až do dalšího příkazu.
+        print(f"\n[{text}]\n> ", end="", flush=True)
 
     def nalezeno(self):
         return sum(self.stav_workeru[1])
@@ -117,22 +147,30 @@ class Vypocet:
     def bezici(self):
         return self.stav in ("běží", "pozastaveno")
 
+    def doba(self):
+        """Čistý čas výpočtu bez pauz."""
+        with self.zamek:
+            if self.stav == "běží":
+                return self.cas + time.monotonic() - self.od
+            return self.cas
+
     def pauza(self):
-        if self.stav == "běží":
-            self.bezi.clear()
-            self.cas += time.monotonic() - self.od
-            self.stav = "pozastaveno"
+        with self.zamek:
+            if self.stav == "běží" and not self.stop.is_set():
+                self.bezi.clear()
+                self.cas += time.monotonic() - self.od
+                self.stav = "pozastaveno"
 
     def pokracuj(self):
-        if self.stav == "pozastaveno":
-            self.od = time.monotonic()
-            self.stav = "běží"
-            self.bezi.set()
+        with self.zamek:
+            if self.stav == "pozastaveno":
+                self.od = time.monotonic()
+                self.stav = "běží"
+                self.bezi.set()
 
     def vypis_stav(self):
         uzly, nalezeno, ukol, hotove = self.stav_workeru
-        cas = self.cas + (time.monotonic() - self.od if self.stav == "běží" else 0)
-        print(f"Stav: {self.stav}, čas {cas:.1f} s, "
+        print(f"Stav: {self.stav}, čas {self.doba():.1f} s, "
               f"úlohy {sum(hotove)}/{self.pocet_uloh}, rozpisů {self.nalezeno()}")
         for i, proces in enumerate(self.procesy):
             cinnost = f"úloha {ukol[i]}" if ukol[i] else "bez úlohy"

@@ -6,7 +6,7 @@ from model import Model
 from parallel import Vypocet
 from vystup import uloz
 
-NAPOVEDA = ("load <soubor> | start [počet procesů] | status | pause | resume | "
+NAPOVEDA = ("load <soubor> | start [počet procesů] [limit N] [timeout sekundy] | status | pause | resume | restart | "
             "show <číslo> | save <soubor> | exit")
 MAX_OVERENI = 2_000_000  # víc kombinací už by hrubá síla počítala příliš dlouho
 
@@ -14,6 +14,24 @@ MAX_OVERENI = 2_000_000  # víc kombinací už by hrubá síla počítala příl
 def ukaz(model, rozvrh):
     for (den, smena), skupina in zip(model.sloty, rozvrh):
         print(f"  {den:%d.%m.%Y}  {smena:4}  {', '.join(skupina)}")
+
+
+def parametry(text):
+    """Rozebere např. '4 limit 10 timeout 30'."""
+    casti = text.split()
+    pocet = int(casti.pop(0)) if casti and casti[0].isdigit() else os.cpu_count()
+    if not 1 <= pocet <= 60:  # Windows čeká nejvýš na 63 objektů
+        raise ValueError("Počet procesů musí být 1 až 60.")
+    typy = {"limit": int, "timeout": float}
+    volby = {}
+    while casti:
+        if len(casti) < 2 or casti[0] not in typy:
+            raise ValueError("Použití: start [procesy] [limit N] [timeout sekundy]")
+        nazev, hodnota = casti.pop(0), casti.pop(0)
+        volby[nazev] = typy[nazev](hodnota)
+        if not volby[nazev] > 0:
+            raise ValueError(f"Hodnota {nazev} musí být kladná.")
+    return pocet, volby
 
 
 def main():
@@ -41,13 +59,16 @@ def main():
                 if bezi:
                     print("Výpočet už běží.")
                     continue
-                pocet = int(parametr or os.cpu_count())
-                if not 1 <= pocet <= 60:  # Windows čeká nejvýš na 63 objektů
-                    raise ValueError("Počet procesů musí být 1 až 60.")
-                vypocet = Vypocet(data, pocet)
+                pocet, volby = parametry(parametr)
+                vypocet = Vypocet(data, pocet, **volby)
                 print(f"Spuštěno procesů: {pocet}")
             elif vypocet is None:
                 print("Nejdřív použij: start")
+            elif prikaz == "restart":
+                vypocet.ukonci()  # staré procesy musí skončit dřív, než vzniknou nové
+                vypocet = Vypocet(data, len(vypocet.procesy),
+                                  vypocet.limit, vypocet.timeout)
+                print("Výpočet spuštěn znovu od začátku.")
             elif prikaz == "status":
                 vypocet.vypis_stav()
             elif prikaz == "pause":
@@ -58,8 +79,6 @@ def main():
                 print(f"Stav: {vypocet.stav}")
             elif bezi:
                 print("Tento příkaz lze použít až po skončení výpočtu.")
-            elif vypocet.stav != "hotovo":
-                print(f"Výsledky nejsou úplné ({vypocet.stav}).")
             elif prikaz == "show":
                 cislo = int(parametr)
                 if not 1 <= cislo <= len(vypocet.reseni):
