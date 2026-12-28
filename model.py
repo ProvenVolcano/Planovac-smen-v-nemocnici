@@ -39,12 +39,9 @@ class Model:
                       for i in range(data["obdobi"]["dny"])
                       for smena in data["smeny"]]
 
-        print(f"SLOTY: {self.sloty}")
-
         # Doména slotu = všechny skupiny (n-tice jmen) požadované velikosti.
         self.domeny = [list(combinations(self.lekari, data["obsazeni"][smena]))
                        for _, smena in self.sloty]
-        print(f"Domeny: {self.domeny}")
 
         self.pravidla = []
         for p in data["pravidla"]:
