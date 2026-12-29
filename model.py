@@ -177,6 +177,35 @@ def zakaz_po(model, p):
     return plati
 
 
+def max_dnu_v_rade(model, p):
+    """Lékař slouží nejvýše 'pocet' dní za sebou na směně 'smena' ('*' = jakékoli)."""
+    jmena = vyber_lekare(model, p, "smena", "pocet")
+    if p["smena"] != "*":
+        zkontroluj_smenu(model, p["smena"])
+    if not isinstance(p["pocet"], int) or p["pocet"] < 0:
+        raise ValueError("Počet musí být celé nezáporné číslo.")
+    tyka_se = [p["smena"] in ("*", smena) for _, smena in model.sloty]
+
+    def plati(rozvrh):
+        posledni = len(rozvrh) - 1
+        if not tyka_se[posledni]:
+            return True
+        for j in jmena:
+            if j not in rozvrh[posledni]:
+                continue  # jeho řada se tímto slotem nezměnila
+            odslouzene = {model.sloty[i][0] for i, s in enumerate(rozvrh)
+                          if tyka_se[i] and j in s}
+            den, v_rade = model.sloty[posledni][0], 0
+            while den in odslouzene:  # počítáme dny pozpátku bez mezery
+                v_rade += 1
+                den -= timedelta(days=1)
+            if v_rade > p["pocet"]:
+                return False
+        return True
+
+    return plati
+
+
 def min_atestace(model, p):
     """Na směně musí být alespoň 'pocet' lékařů s danou atestací."""
     zkontroluj_klice(p, "atestace", "smena", "pocet")
@@ -225,6 +254,7 @@ PRAVIDLA = {
     "nepritomnost": nepritomnost,
     "jen_smena": jen_smena,
     "zakaz_po": zakaz_po,
+    "max_dnu_v_rade": max_dnu_v_rade,
     "min_atestace": min_atestace,
     "spolu": spolu,
 }
