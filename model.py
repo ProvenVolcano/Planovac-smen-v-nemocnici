@@ -132,6 +132,27 @@ def min_atestace(model, p):
     return plati
 
 
+def spolu(model, p):
+    """Režim 'jen': lékař slouží jen s někým ze seznamu. Režim 'ne': s nikým z něj."""
+    vyber_lekare(model, p, "rezim", "s")
+    lekar, ostatni = p["lekar"], p["s"]
+    if lekar == "*":
+        raise ValueError("Pravidlo spolu potřebuje jednoho konkrétního lékaře.")
+    if p["rezim"] not in ("jen", "ne"):
+        raise ValueError("Režim musí být 'jen' nebo 'ne'.")
+    if not ostatni or not set(ostatni) <= set(model.lekari) or lekar in ostatni:
+        raise ValueError(f"Špatný seznam lékařů: {ostatni}")
+
+    def plati(rozvrh):
+        skupina = rozvrh[-1]
+        if lekar not in skupina:
+            return True
+        potkal = any(j in skupina for j in ostatni)
+        return potkal if p["rezim"] == "jen" else not potkal
+
+    return plati
+
+
 # Nové pravidlo = nová funkce a jeden řádek zde.
 PRAVIDLA = {
     "max_sluzeb": max_sluzeb,
@@ -140,6 +161,7 @@ PRAVIDLA = {
     "jen_smena": jen_smena,
     "zakaz_po": zakaz_po,
     "min_atestace": min_atestace,
+    "spolu": spolu,
 }
 
 
