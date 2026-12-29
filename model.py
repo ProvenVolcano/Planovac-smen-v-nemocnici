@@ -88,6 +88,21 @@ def nedostupnost(model, p):
 
     return plati
 
+def nepritomnost(model, p):
+    """Lékař chybí od data 'od' po dobu 'dni' kalendářních dní."""
+    jmena = vyber_lekare(model, p, "od", "dni")
+    if not isinstance(p["dni"], int) or p["dni"] < 1:
+        raise ValueError("Počet dní musí být celé kladné číslo.")
+    od = date.fromisoformat(p["od"])
+    do = od + timedelta(days=p["dni"])  # první den, kdy už zase může
+    zakazano = [od <= den < do for den, _ in model.sloty]
+
+    def plati(rozvrh):
+        if not zakazano[len(rozvrh) - 1]:
+            return True
+        return not any(j in rozvrh[-1] for j in jmena)
+
+    return plati
 
 def jen_smena(model, p):
     """Lékař smí sloužit pouze uvedenou směnu (jen den, nebo jen noc)."""
@@ -167,6 +182,7 @@ PRAVIDLA = {
     "max_sluzeb": max_sluzeb,
     "min_sluzeb": min_sluzeb,
     "nedostupnost": nedostupnost,
+    "nepritomnost": nepritomnost,
     "jen_smena": jen_smena,
     "zakaz_po": zakaz_po,
     "min_atestace": min_atestace,
