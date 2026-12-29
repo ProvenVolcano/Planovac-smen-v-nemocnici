@@ -51,6 +51,25 @@ def zkontroluj_smenu(model, smena):
         raise ValueError(f"Neznámá směna: {smena}")
 
 
+def platnost(model, p):
+    """Zpracuje nepovinné 'od', 'do' a 'dny'.
+
+    Vrací pravidlo bez těchto klíčů a pro každý slot True/False, zda tam platí.
+    """
+    # Chybějící datum znamená, že z té strany pravidlo omezené není.
+    od = date.fromisoformat(p["od"]) if "od" in p else date.min
+    do = date.fromisoformat(p["do"]) if "do" in p else date.max
+    dny = p.get("dny", DNY)
+    if od > do:
+        raise ValueError("Datum 'od' je později než 'do'.")
+    if not dny or not set(dny) <= set(DNY):
+        raise ValueError(f"Dny zadávej jako seznam z: {', '.join(DNY)}")
+    zbytek = {k: v for k, v in p.items() if k not in ("od", "do", "dny")}
+    plati_v = [od <= den <= do and DNY[den.weekday()] in dny
+               for den, _ in model.sloty]
+    return zbytek, plati_v
+
+
 def max_sluzeb(model, p):
     """Lékař má v jednom dni / týdnu / celém období nejvýše 'pocet' služeb."""
     jmena = vyber_lekare(model, p, "pocet", "za")
@@ -123,17 +142,12 @@ def nepritomnost(model, p):
     return plati
 
 def jen_smena(model, p):
-    """Lékař smí sloužit jen uvedenou směnu, volitelně jen od 'od' do 'do'."""
-    povinne = {k: v for k, v in p.items() if k not in ("od", "do")}
+    """Lékař smí sloužit jen uvedenou směnu (v době platnosti pravidla)."""
+    povinne, plati_v = platnost(model, p)
     jmena = vyber_lekare(model, povinne, "smena")
     zkontroluj_smenu(model, p["smena"])
-    # Chybějící datum znamená, že z té strany pravidlo omezené není.
-    od = date.fromisoformat(p["od"]) if "od" in p else date.min
-    do = date.fromisoformat(p["do"]) if "do" in p else date.max
-    if od > do:
-        raise ValueError("Datum 'od' je později než 'do'.")
-    zakazano = [od <= den <= do and smena != p["smena"]
-                for den, smena in model.sloty]
+    zakazano = [v and smena != p["smena"]
+                for v, (_, smena) in zip(plati_v, model.sloty)]
 
     def plati(rozvrh):
         if not zakazano[len(rozvrh) - 1]:
@@ -183,7 +197,8 @@ def min_atestace(model, p):
 
 def spolu(model, p):
     """Režim 'jen': lékař slouží jen s někým ze seznamu. Režim 'ne': s nikým z něj."""
-    vyber_lekare(model, p, "rezim", "s")
+    povinne, plati_v = platnost(model, p)
+    vyber_lekare(model, povinne, "rezim", "s")
     lekar, ostatni = p["lekar"], p["s"]
     if lekar == "*":
         raise ValueError("Pravidlo spolu potřebuje jednoho konkrétního lékaře.")
@@ -194,7 +209,7 @@ def spolu(model, p):
 
     def plati(rozvrh):
         skupina = rozvrh[-1]
-        if lekar not in skupina:
+        if not plati_v[len(rozvrh) - 1] or lekar not in skupina:
             return True
         potkal = any(j in skupina for j in ostatni)
         return potkal if p["rezim"] == "jen" else not potkal
