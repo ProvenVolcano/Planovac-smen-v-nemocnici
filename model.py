@@ -27,6 +27,15 @@ def zkontroluj_klice(p, *klice):
         raise ValueError(f"Pravidlo {p['typ']} má mít klíče: {sorted(ocekavane)}")
 
 
+def je_vyjimka(den, v):
+    """Je datum např. druhé pondělí nebo poslední neděle v měsíci?"""
+    if DNY[den.weekday()] != v["den"]:
+        return False
+    if v["poradi"] == "posledni":
+        return (den + timedelta(days=7)).month != den.month
+    return (den.day - 1) // 7 + 1 == v["poradi"]  # dny 1-7 jsou první, 8-14 druhé...
+
+
 def vyber_lekare(model, p, *klice):
     """Zkontroluje klíče pravidla a vrátí jména, kterých se týká."""
     zkontroluj_klice(p, "lekar", *klice)
@@ -73,12 +82,21 @@ def min_sluzeb(model, p):
 
 
 def nedostupnost(model, p):
-    """Lékař nesmí sloužit v uvedené dny týdne."""
-    jmena = vyber_lekare(model, p, "dny")
+    """Lékař nesmí sloužit v uvedené dny týdne, kromě výjimek v 'krome'."""
+    povinne = {k: v for k, v in p.items() if k != "krome"}  # krome je nepovinné
+    jmena = vyber_lekare(model, povinne, "dny")
+    krome = p.get("krome", [])
+    for v in krome:
+        if (set(v) != {"den", "poradi"} or v["den"] not in p["dny"]
+                or v["poradi"] not in (1, 2, 3, 4, 5, "posledni")):
+            raise ValueError(f"Špatná výjimka: {v} (den musí být v 'dny', "
+                             "poradi 1 až 5 nebo posledni)")
     if not set(p["dny"]) <= set(DNY):
         raise ValueError(f"Dny zadávej jako: {', '.join(DNY)}")
     # Pro každý slot předem: je to den, kdy lékař nemůže?
-    zakazano = [DNY[den.weekday()] in p["dny"] for den, _ in model.sloty]
+    zakazano = [DNY[den.weekday()] in p["dny"]
+                and not any(je_vyjimka(den, v) for v in krome)
+                for den, _ in model.sloty]
 
     def plati(rozvrh):
         # Starší sloty už prošly, stačí zkontrolovat poslední.
