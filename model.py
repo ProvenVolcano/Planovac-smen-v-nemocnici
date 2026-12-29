@@ -9,14 +9,29 @@ OBDOBI = {
     "obdobi": lambda d: None,                # všechno je jedno období
 }
 
+DNY = ["po", "ut", "st", "ct", "pa", "so", "ne"]  # pořadí jako date.weekday()
 
-DNY = ["po", "ut", "st", "ct", "pa", "so", "ne"]
+
+def vyber_lekare(model, p, *klice):
+    """Zkontroluje klíče pravidla a vrátí jména, kterých se týká."""
+    ocekavane = {"typ", "lekar", *klice}
+    if set(p) != ocekavane:  # překlep v klíči se nesmí ignorovat
+        raise ValueError(f"Pravidlo {p['typ']} má mít klíče: {sorted(ocekavane)}")
+    if p["lekar"] == "*":
+        return model.lekari
+    if p["lekar"] not in model.lekari:
+        raise ValueError(f"Neznámý lékař: {p['lekar']}")
+    return [p["lekar"]]
+
+
+def zkontroluj_smenu(model, smena):
+    if smena not in model.smeny:
+        raise ValueError(f"Neznámá směna: {smena}")
+
 
 def max_sluzeb(model, p):
     """Lékař má v jednom dni / týdnu / celém období nejvýše 'pocet' služeb."""
-    jmena = model.lekari if p["lekar"] == "*" else [p["lekar"]]
-    if not set(jmena) <= set(model.lekari):  # ochrana proti překlepu ve jméně
-        raise ValueError(f"Neznámý lékař: {p['lekar']}")
+    jmena = vyber_lekare(model, p, "pocet", "za")
     klic = [OBDOBI[p["za"]](den) for den, _ in model.sloty]
 
     def plati(rozvrh):
@@ -30,10 +45,7 @@ def max_sluzeb(model, p):
 
 def nedostupnost(model, p):
     """Lékař nesmí sloužit v uvedené dny týdne."""
-    if set(p) != {"typ", "lekar", "dny"}:  # kontrola klicu
-        raise ValueError("Nedostupnost má mít klíče: typ, lekar, dny")
-    if p["lekar"] not in model.lekari:
-        raise ValueError(f"Neznámý lékař: {p['lekar']}")
+    jmena = vyber_lekare(model, p, "dny")
     if not set(p["dny"]) <= set(DNY):
         raise ValueError(f"Dny zadávej jako: {', '.join(DNY)}")
     # Pro každý slot předem: je to den, kdy lékař nemůže?
@@ -41,34 +53,72 @@ def nedostupnost(model, p):
 
     def plati(rozvrh):
         # Starší sloty už prošly, stačí zkontrolovat poslední.
-        posledni = len(rozvrh) - 1
-        return not (zakazano[posledni] and p["lekar"] in rozvrh[posledni])
+        if not zakazano[len(rozvrh) - 1]:
+            return True
+        return not any(j in rozvrh[-1] for j in jmena)
+
+    return plati
+
+
+def jen_smena(model, p):
+    """Lékař smí sloužit pouze uvedenou směnu (jen den, nebo jen noc)."""
+    jmena = vyber_lekare(model, p, "smena")
+    zkontroluj_smenu(model, p["smena"])
+    zakazano = [smena != p["smena"] for _, smena in model.sloty]
+
+    def plati(rozvrh):
+        if not zakazano[len(rozvrh) - 1]:
+            return True
+        return not any(j in rozvrh[-1] for j in jmena)
+
+    return plati
+
+
+def zakaz_po(model, p):
+    """Po směně 'prvni' nesmí lékař následující den na směnu 'druha'."""
+    jmena = vyber_lekare(model, p, "prvni", "druha")
+    zkontroluj_smenu(model, p["prvni"])
+    zkontroluj_smenu(model, p["druha"])
+    poradi = {slot: i for i, slot in enumerate(model.sloty)}
+    # Ke každému slotu index včerejší směny, se kterou koliduje (nebo None).
+    vcera = [poradi.get((den - timedelta(days=1), p["prvni"]))
+             if smena == p["druha"] else None
+             for den, smena in model.sloty]
+
+    def plati(rozvrh):
+        i = vcera[len(rozvrh) - 1]
+        if i is None:
+            return True
+        return not any(j in rozvrh[-1] and j in rozvrh[i] for j in jmena)
 
     return plati
 
 
 # Nové pravidlo = nová funkce a jeden řádek zde.
-PRAVIDLA = {"max_sluzeb": max_sluzeb,
-            "nedostupnost": nedostupnost}
+PRAVIDLA = {
+    "max_sluzeb": max_sluzeb,
+    "nedostupnost": nedostupnost,
+    "jen_smena": jen_smena,
+    "zakaz_po": zakaz_po,
+}
 
 
 class Model:
     def __init__(self, data):
         self.lekari = data["lekari"]
+        self.smeny = data["smeny"]
         start = date.fromisoformat(data["obdobi"]["od"])
         # Slot = jedna směna jednoho dne, v časovém pořadí.
         self.sloty = [(start + timedelta(days=i), smena)
                       for i in range(data["obdobi"]["dny"])
-                      for smena in data["smeny"]]
+                      for smena in self.smeny]
 
         # Doména slotu = všechny skupiny (n-tice jmen) požadované velikosti.
         self.domeny = [list(combinations(self.lekari, data["obsazeni"][smena]))
                        for _, smena in self.sloty]
-
         self.pravidla = []
         for p in data["pravidla"]:
             if p["typ"] not in PRAVIDLA:
                 # Neznámé pravidlo se nesmí potichu ignorovat.
                 raise ValueError(f"Neznámý typ pravidla: {p['typ']}")
             self.pravidla.append(PRAVIDLA[p["typ"]](self, p))
-
