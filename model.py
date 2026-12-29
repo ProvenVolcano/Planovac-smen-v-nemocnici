@@ -12,11 +12,15 @@ OBDOBI = {
 DNY = ["po", "ut", "st", "ct", "pa", "so", "ne"]  # pořadí jako date.weekday()
 
 
-def vyber_lekare(model, p, *klice):
-    """Zkontroluje klíče pravidla a vrátí jména, kterých se týká."""
-    ocekavane = {"typ", "lekar", *klice}
+def zkontroluj_klice(p, *klice):
+    ocekavane = {"typ", *klice}
     if set(p) != ocekavane:  # překlep v klíči se nesmí ignorovat
         raise ValueError(f"Pravidlo {p['typ']} má mít klíče: {sorted(ocekavane)}")
+
+
+def vyber_lekare(model, p, *klice):
+    """Zkontroluje klíče pravidla a vrátí jména, kterých se týká."""
+    zkontroluj_klice(p, "lekar", *klice)
     if p["lekar"] == "*":
         return model.lekari
     if p["lekar"] not in model.lekari:
@@ -110,6 +114,24 @@ def zakaz_po(model, p):
     return plati
 
 
+def min_atestace(model, p):
+    """Na směně musí být alespoň 'pocet' lékařů s danou atestací."""
+    zkontroluj_klice(p, "atestace", "smena", "pocet")
+    if p["smena"] != "*":
+        zkontroluj_smenu(model, p["smena"])
+    drzitele = model.atestace.get(p["atestace"], [])
+    if not drzitele:  # nejspíš překlep v názvu atestace
+        raise ValueError(f"Atestaci {p['atestace']} nemá žádný lékař.")
+    tyka_se = [p["smena"] in ("*", smena) for _, smena in model.sloty]
+
+    def plati(rozvrh):
+        if not tyka_se[len(rozvrh) - 1]:
+            return True
+        return sum(j in drzitele for j in rozvrh[-1]) >= p["pocet"]
+
+    return plati
+
+
 # Nové pravidlo = nová funkce a jeden řádek zde.
 PRAVIDLA = {
     "max_sluzeb": max_sluzeb,
@@ -117,12 +139,23 @@ PRAVIDLA = {
     "nedostupnost": nedostupnost,
     "jen_smena": jen_smena,
     "zakaz_po": zakaz_po,
+    "min_atestace": min_atestace,
 }
 
 
 class Model:
     def __init__(self, data):
         self.lekari = data["lekari"]
+        self.atestace = {}  # název atestace -> jména lékařů, kteří ji mají
+        for a in data.get("atestace", []):
+            if set(a) != {"nazev", "lekari"}:
+                raise ValueError("Atestace má mít klíče: nazev, lekari")
+            if a["nazev"] in self.atestace:
+                raise ValueError(f"Atestace je uvedena dvakrát: {a['nazev']}")
+            neznami = set(a["lekari"]) - set(self.lekari)
+            if neznami:
+                raise ValueError(f"Neznámí lékaři v atestaci: {sorted(neznami)}")
+            self.atestace[a["nazev"]] = a["lekari"]
         self.smeny = data["smeny"]
         start = date.fromisoformat(data["obdobi"]["od"])
         # Slot = jedna směna jednoho dne, v časovém pořadí.
