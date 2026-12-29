@@ -123,10 +123,17 @@ def nepritomnost(model, p):
     return plati
 
 def jen_smena(model, p):
-    """Lékař smí sloužit pouze uvedenou směnu (jen den, nebo jen noc)."""
-    jmena = vyber_lekare(model, p, "smena")
+    """Lékař smí sloužit jen uvedenou směnu, volitelně jen od 'od' do 'do'."""
+    povinne = {k: v for k, v in p.items() if k not in ("od", "do")}
+    jmena = vyber_lekare(model, povinne, "smena")
     zkontroluj_smenu(model, p["smena"])
-    zakazano = [smena != p["smena"] for _, smena in model.sloty]
+    # Chybějící datum znamená, že z té strany pravidlo omezené není.
+    od = date.fromisoformat(p["od"]) if "od" in p else date.min
+    do = date.fromisoformat(p["do"]) if "do" in p else date.max
+    if od > do:
+        raise ValueError("Datum 'od' je později než 'do'.")
+    zakazano = [od <= den <= do and smena != p["smena"]
+                for den, smena in model.sloty]
 
     def plati(rozvrh):
         if not zakazano[len(rozvrh) - 1]:
