@@ -43,6 +43,22 @@ def max_sluzeb(model, p):
     return plati
 
 
+def min_sluzeb(model, p):
+    """Lékař má za týden / celé období alespoň 'pocet' služeb."""
+    jmena = vyber_lekare(model, p, "pocet", "za")
+    klic = [OBDOBI[p["za"]](den) for den, _ in model.sloty]
+
+    def plati(rozvrh):
+        posledni = len(rozvrh) - 1
+        skupiny = [s for i, s in enumerate(rozvrh) if klic[i] == klic[posledni]]
+        # Kolik slotů v tomto období ještě není obsazeno.
+        zbyva = klic[posledni + 1:].count(klic[posledni])
+        # Zamítnout, jen když minimum nesplní ani všechny zbývající sloty.
+        return all(sum(j in s for s in skupiny) + zbyva >= p["pocet"] for j in jmena)
+
+    return plati
+
+
 def nedostupnost(model, p):
     """Lékař nesmí sloužit v uvedené dny týdne."""
     jmena = vyber_lekare(model, p, "dny")
@@ -97,6 +113,7 @@ def zakaz_po(model, p):
 # Nové pravidlo = nová funkce a jeden řádek zde.
 PRAVIDLA = {
     "max_sluzeb": max_sluzeb,
+    "min_sluzeb": min_sluzeb,
     "nedostupnost": nedostupnost,
     "jen_smena": jen_smena,
     "zakaz_po": zakaz_po,
@@ -112,7 +129,6 @@ class Model:
         self.sloty = [(start + timedelta(days=i), smena)
                       for i in range(data["obdobi"]["dny"])
                       for smena in self.smeny]
-
         # Doména slotu = všechny skupiny (n-tice jmen) požadované velikosti.
         self.domeny = [list(combinations(self.lekari, data["obsazeni"][smena]))
                        for _, smena in self.sloty]
