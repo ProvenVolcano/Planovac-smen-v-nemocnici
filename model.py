@@ -12,6 +12,15 @@ OBDOBI = {
 DNY = ["po", "ut", "st", "ct", "pa", "so", "ne"]  # pořadí jako date.weekday()
 
 
+def pocty_po_dnech(zadani):
+    """Z čísla nebo slovníku udělá seznam 7 počtů lékařů (po až ne)."""
+    if isinstance(zadani, int):  # jedno číslo platí pro všechny dny
+        zadani = {"vychozi": zadani}
+    if "vychozi" not in zadani or not set(zadani) <= {"vychozi", *DNY}:
+        raise ValueError(f"Obsazení má mít klíč vychozi a případně dny: {', '.join(DNY)}")
+    return [zadani.get(den, zadani["vychozi"]) for den in DNY]
+
+
 def zkontroluj_klice(p, *klice):
     ocekavane = {"typ", *klice}
     if set(p) != ocekavane:  # překlep v klíči se nesmí ignorovat
@@ -185,8 +194,9 @@ class Model:
                       for i in range(data["obdobi"]["dny"])
                       for smena in self.smeny]
         # Doména slotu = všechny skupiny (n-tice jmen) požadované velikosti.
-        self.domeny = [list(combinations(self.lekari, data["obsazeni"][smena]))
-                       for _, smena in self.sloty]
+        pocty = {s: pocty_po_dnech(data["obsazeni"][s]) for s in self.smeny}
+        self.domeny = [list(combinations(self.lekari, pocty[smena][den.weekday()]))
+                       for den, smena in self.sloty]
         self.pravidla = []
         for p in data["pravidla"]:
             if p["typ"] not in PRAVIDLA:
