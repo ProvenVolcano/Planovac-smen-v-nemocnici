@@ -1,33 +1,49 @@
 """Rozdělení práce mezi procesy a jejich řízení."""
+import json
 import multiprocessing as mp
+import os
 import signal
 import threading
 import time
+import traceback
 from queue import Empty
 
+from log import KOREN, Zaznam, novy_nazev
 from model import Model
 from solver import res
 
 MAX_ULOZIT = 100_000   # víc rozpisů se jen spočítá, neukládá
 DAVKA = 500            # po kolika rozpisech worker posílá výsledky
 KROK = 1000            # po kolika uzlech worker kontroluje pauzu a stop
+PRUBEH = 5             # po kolika sekundách worker zapíše, že stále pracuje
 
 
 class Konec(Exception):
     """Vyskočí z rekurze, když má worker skončit."""
 
 
-def worker(cislo, data, ukoly, vysledky, bezi, stop, stav, limit, prideleno):
+def worker(cislo, data, ukoly, vysledky, bezi, stop, stav, limit, prideleno, slozka):
     """Kód jednoho procesu. Bere úlohy z fronty, dokud nedostane None."""
     signal.signal(signal.SIGINT, signal.SIG_IGN)  # Ctrl+C řeší jen hlavní proces
     model = Model(data)  # funkce pravidel nejdou poslat, každý si je vytvoří
     uzly, nalezeno, ukol, hotove = stav  # každý worker zapisuje jen na svůj index
     davka, odeslano = [], 0
+    zaznam = Zaznam(slozka / f"worker_{cislo + 1}.log")  # vlastní soubor, bez zámku
+    zaznam("worker_start")
+    posledni_hlaseni = time.monotonic()
 
     def kontrola():
+        nonlocal posledni_hlaseni
         uzly[cislo] += 1
         if uzly[cislo] % KROK == 0:
-            bezi.wait()  # při pauze tady proces spí
+            if not bezi.is_set():
+                zaznam("pozastaven", ukol=ukol[cislo])
+                bezi.wait()  # při pauze tady proces spí
+                zaznam("pokracuje", ukol=ukol[cislo])
+            if time.monotonic() - posledni_hlaseni >= PRUBEH:
+                posledni_hlaseni = time.monotonic()
+                zaznam("prubeh", ukol=ukol[cislo], uzlu=uzly[cislo],
+                       rozpisu=nalezeno[cislo])
             if stop.is_set():
                 raise Konec
 
@@ -37,6 +53,8 @@ def worker(cislo, data, ukoly, vysledky, bezi, stop, stav, limit, prideleno):
             if stop.is_set():
                 break
             ukol[cislo], prefix = uloha
+            zaznam("uloha_start", ukol=ukol[cislo], prefix=prefix)
+            pred, od = nalezeno[cislo], time.monotonic()
             for rozvrh in res(model, prefix, kontrola=kontrola):
                 if limit:
                     # Pod zámkem, aby dva procesy nezabraly totéž poslední místo.
@@ -46,6 +64,7 @@ def worker(cislo, data, ukoly, vysledky, bezi, stop, stav, limit, prideleno):
                         prideleno.value += 1
                         if prideleno.value == limit:
                             stop.set()  # limit je naplněn, končí všichni
+                            zaznam("limit_dosazen", ukol=ukol[cislo])
                 nalezeno[cislo] += 1
                 if odeslano < MAX_ULOZIT:
                     davka.append(rozvrh)
@@ -53,10 +72,17 @@ def worker(cislo, data, ukoly, vysledky, bezi, stop, stav, limit, prideleno):
                     if len(davka) == DAVKA:
                         vysledky.put(("davka", davka))
                         davka = []
+            zaznam("uloha_konec", na_disk=True, ukol=ukol[cislo],
+                   rozpisu=nalezeno[cislo] - pred,
+                   sekund=round(time.monotonic() - od, 3))
             hotove[cislo] += 1
             ukol[cislo] = 0
     except Konec:
-        pass
+        zaznam("uloha_prerusena", ukol=ukol[cislo])
+    except Exception:
+        zaznam("chyba", na_disk=True, popis=traceback.format_exc())
+        raise
+    zaznam("worker_konec", na_disk=True, uzlu=uzly[cislo], rozpisu=nalezeno[cislo])
     vysledky.put(("davka", davka))
     vysledky.put(("konec", cislo))
 
@@ -74,6 +100,14 @@ class Vypocet:
             prefixy = list(res(model, hloubka=hloubka))
             if len(prefixy) >= 50 * pocet:
                 break
+        self.slozka = KOREN / novy_nazev()
+        self.zaznam = Zaznam(self.slozka / "main.log")
+        with open(self.slozka / "configuration.json", "w", encoding="utf-8") as soubor:
+            json.dump(data, soubor, ensure_ascii=False, indent=2)
+            soubor.flush()
+            os.fsync(soubor.fileno())
+        self.zaznam("beh_start", na_disk=True, procesy=pocet, limit=limit,
+                    timeout=timeout, uloh=len(prefixy), hloubka=hloubka)
         ctx = mp.get_context("spawn")  # stejné chování na Windows i Linuxu
         self.ukoly, self.vysledky = ctx.Queue(), ctx.Queue()
         self.bezi, self.stop = ctx.Event(), ctx.Event()
@@ -91,14 +125,15 @@ class Vypocet:
             ctx.Process(target=worker, daemon=True,
                         args=(i, data, self.ukoly, self.vysledky,
                               self.bezi, self.stop, self.stav_workeru,
-                              limit, self.prideleno))
+                              limit, self.prideleno, self.slozka))
             for i in range(pocet)]
         self.reseni = []
         self.stav = "běží"
         self.cas, self.od = 0.0, time.monotonic()  # měří se jen čas bez pauz
         for proces in self.procesy:
             proces.start()
-        self.sberac = threading.Thread(target=self._sbirej, daemon=True)
+        self.zaznam("procesy_spusteny", pid_procesu=[p.pid for p in self.procesy])
+        self.sberac = threading.Thread(target=self._sbirej, name="sberac", daemon=True)
         self.sberac.start()
 
     def _sbirej(self):
@@ -108,13 +143,17 @@ class Vypocet:
             if (self.timeout and self.stav == "běží" and not self.stop.is_set()
                     and self.doba() >= self.timeout):
                 self.vyprsel = True
+                self.zaznam("timeout")
                 self.stop.set()
             try:
                 druh, obsah = self.vysledky.get(timeout=0.2)
             except Empty:
                 if any(p.exitcode not in (None, 0) for p in self.procesy):
                     self.stav = "chyba: některý proces spadl"
+                    self.zaznam("proces_spadl", navratove_kody=[
+                        p.exitcode for p in self.procesy])
                     self._zabij()
+                    self.zaznam("beh_konec", na_disk=True, stav=self.stav)
                     self._oznam(self.stav)
                     return
                 continue
@@ -122,6 +161,7 @@ class Vypocet:
                 self.reseni.extend(obsah[:MAX_ULOZIT - len(self.reseni)])
             else:
                 zbyva -= 1
+                self.zaznam("worker_hotov", worker=obsah + 1)
         for proces in self.procesy:
             proces.join()
         self.reseni.sort()  # pořadí pak nezávisí na tom, kdo byl rychlejší
@@ -134,6 +174,8 @@ class Vypocet:
                 self.stav = "limit"
             else:
                 self.stav = "ukončeno" if self.stop.is_set() else "hotovo"
+        self.zaznam("beh_konec", na_disk=True, stav=self.stav,
+                    rozpisu=self.nalezeno(), sekund=round(self.cas, 3))
         self._oznam(f"{self.stav}: {self.nalezeno()} rozpisů za {self.cas:.1f} s")
 
     def _oznam(self, text):
@@ -160,6 +202,7 @@ class Vypocet:
                 self.bezi.clear()
                 self.cas += time.monotonic() - self.od
                 self.stav = "pozastaveno"
+                self.zaznam("pauza")
 
     def pokracuj(self):
         with self.zamek:
@@ -167,6 +210,7 @@ class Vypocet:
                 self.od = time.monotonic()
                 self.stav = "běží"
                 self.bezi.set()
+                self.zaznam("pokracovani")
 
     def vypis_stav(self):
         uzly, nalezeno, ukol, hotove = self.stav_workeru
@@ -182,9 +226,12 @@ class Vypocet:
     def _zabij(self):
         for proces in self.procesy:
             if proces.is_alive():
+                self.zaznam("nasilne_ukonceni", pid_procesu=proces.pid)
                 proces.terminate()
 
     def ukonci(self):
+        if self.bezici():
+            self.zaznam("ukonceni_uzivatelem", na_disk=True)
         self.stop.set()
         self.bezi.set()  # probudí pozastavené, aby mohli skončit
         self.sberac.join(timeout=3)

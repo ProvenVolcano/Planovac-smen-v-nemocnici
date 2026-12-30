@@ -1,13 +1,16 @@
 """Konzolové ovládání."""
 import os
+import traceback
 
 from config import nacti
+from log import KOREN, Zaznam, novy_nazev
 from model import Model
 from parallel import Vypocet
 from vystup import uloz
 
 NAPOVEDA = ("load <soubor> | start [počet procesů] [limit N] [timeout sekundy] | status | pause | resume | restart | "
-            "show <číslo> | save <soubor> | exit")
+            "show <číslo> | save <soubor> | log [složka] | exit")
+
 
 def ukaz(model, rozvrh):
     for (den, smena), skupina in zip(model.sloty, rozvrh):
@@ -35,11 +38,15 @@ def parametry(text):
 def main():
     data = model = vypocet = None  # po spuštění se nic nepočítá
     print(NAPOVEDA)
+    # Log aplikace: příkazy a chyby, i ty před prvním výpočtem.
+    zaznam = Zaznam(KOREN / f"application{novy_nazev()}.log")
+    zaznam("start_aplikace")
     while True:
         try:
             prikaz, _, parametr = input("> ").strip().partition(" ")
         except (EOFError, KeyboardInterrupt):
             prikaz, parametr = "exit", ""
+        zaznam("prikaz", prikaz=prikaz, parametr=parametr)
         bezi = vypocet is not None and vypocet.bezici()
         try:
             if prikaz == "exit":
@@ -59,6 +66,7 @@ def main():
                     continue
                 pocet, volby = parametry(parametr)
                 vypocet = Vypocet(data, pocet, **volby)
+                zaznam("spusten_beh", slozka=str(vypocet.slozka))
                 print(f"Spuštěno procesů: {pocet}")
             elif vypocet is None:
                 print("Nejdřív použij: start")
@@ -66,6 +74,7 @@ def main():
                 vypocet.ukonci()  # staré procesy musí skončit dřív, než vzniknou nové
                 vypocet = Vypocet(data, len(vypocet.procesy),
                                   vypocet.limit, vypocet.timeout)
+                zaznam("spusten_beh", slozka=str(vypocet.slozka))
                 print("Výpočet spuštěn znovu od začátku.")
             elif prikaz == "status":
                 vypocet.vypis_stav()
@@ -88,9 +97,14 @@ def main():
             else:
                 print(NAPOVEDA)
         except (OSError, ValueError, KeyError, TypeError) as chyba:
+            zaznam("chyba", popis=repr(chyba))
             print(f"Chyba: {chyba!r}")
+        except Exception:  # nečekaná chyba: zapsat a nechat aplikaci běžet
+            zaznam("necekana_chyba", na_disk=True, popis=traceback.format_exc())
+            print("Nečekaná chyba, podrobnosti jsou v logu aplikace.")
     if vypocet:
         vypocet.ukonci()
+    zaznam("konec_aplikace", na_disk=True)
 
 
 if __name__ == "__main__":
