@@ -11,7 +11,7 @@ NAPOVEDA = ("load <soubor> | start [počet procesů] [limit N] [timeout sekundy]
 
 def ukaz(model, rozvrh):
     for (den, smena), skupina in zip(model.sloty, rozvrh):
-        print(f"  {den:%d.%m.%Y}  {smena:4}  {', '.join(skupina)}")
+        print(f"  {den:%d.%m.%Y}  {smena:4}  {', '.join(model.popis(i) for i in skupina)}")
 
 
 def parametry(text):

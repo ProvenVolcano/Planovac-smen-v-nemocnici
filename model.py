@@ -37,13 +37,19 @@ def je_vyjimka(den, v):
 
 
 def vyber_lekare(model, p, *klice):
-    """Zkontroluje klíče pravidla a vrátí jména, kterých se týká."""
+    """Zkontroluje klíče pravidla a vrátí ID lékařů, kterých se týká."""
     zkontroluj_klice(p, "lekar", *klice)
-    if p["lekar"] == "*":
+    vyber = p["lekar"]  # jedno ID, seznam ID, nebo "*"
+    if vyber == "*":
         return model.lekari
-    if p["lekar"] not in model.lekari:
-        raise ValueError(f"Neznámý lékař: {p['lekar']}")
-    return [p["lekar"]]
+    if isinstance(vyber, str):
+        vyber = [vyber]
+    if not isinstance(vyber, list) or not vyber:
+        raise ValueError("lekar musí být ID, neprázdný seznam ID, nebo *")
+    neznami = [i for i in vyber if i not in model.lekari]
+    if neznami:
+        raise ValueError(f"Neznámí lékaři: {neznami}")
+    return vyber
 
 
 def zkontroluj_smenu(model, smena):
@@ -239,23 +245,27 @@ def min_atestace(model, p):
 
 
 def spolu(model, p):
-    """Režim 'jen': lékař slouží jen s někým ze seznamu. Režim 'ne': s nikým z něj."""
+    """Režim 'jen': lékař slouží jen s někým ze seznamu 's'. Režim 'ne': s nikým z něj."""
     povinne, plati_v = platnost(model, p)
-    vyber_lekare(model, povinne, "rezim", "s")
-    lekar, ostatni = p["lekar"], p["s"]
-    if lekar == "*":
-        raise ValueError("Pravidlo spolu potřebuje jednoho konkrétního lékaře.")
+    jmena = vyber_lekare(model, povinne, "rezim", "s")
+    ostatni = p["s"]
     if p["rezim"] not in ("jen", "ne"):
         raise ValueError("Režim musí být 'jen' nebo 'ne'.")
-    if not ostatni or not set(ostatni) <= set(model.lekari) or lekar in ostatni:
+    if not ostatni or not set(ostatni) <= set(model.lekari):
         raise ValueError(f"Špatný seznam lékařů: {ostatni}")
+    if any(set(ostatni) == {j} for j in jmena):
+        raise ValueError("Lékař nemůže mít pravidlo spolu jen sám se sebou.")
 
     def plati(rozvrh):
-        skupina = rozvrh[-1]
-        if not plati_v[len(rozvrh) - 1] or lekar not in skupina:
+        if not plati_v[len(rozvrh) - 1]:
             return True
-        potkal = any(j in skupina for j in ostatni)
-        return potkal if p["rezim"] == "jen" else not potkal
+        skupina = rozvrh[-1]
+        for lekar in jmena:
+            if lekar in skupina:
+                potkal = any(j != lekar and j in skupina for j in ostatni)
+                if potkal != (p["rezim"] == "jen"):
+                    return False
+        return True
 
     return plati
 
@@ -276,8 +286,21 @@ PRAVIDLA = {
 
 class Model:
     def __init__(self, data):
-        self.lekari = data["lekari"]
-        self.atestace = {}  # název atestace -> jména lékařů, kteří ji mají
+        # Uvnitř programu se lékař pozná jen podle ID; jméno slouží k výpisu.
+        self.lekari, self.jmena = [], {}
+        for lekar in data["lekari"]:
+            if isinstance(lekar, str):  # jen text = ID i jméno zároveň
+                lekar = {"id": lekar, "jmeno": lekar}
+            if set(lekar) != {"id", "jmeno"}:
+                raise ValueError(f"Lékař má mít klíče id a jmeno: {lekar}")
+            ident = lekar["id"]
+            if not isinstance(ident, str) or ident == "*":
+                raise ValueError(f"ID musí být text a nesmí to být *: {ident}")
+            if ident in self.jmena:
+                raise ValueError(f"ID se opakuje: {ident}")
+            self.lekari.append(ident)
+            self.jmena[ident] = lekar["jmeno"]
+        self.atestace = {}  # název atestace -> ID lékařů, kteří ji mají
         for a in data.get("atestace", []):
             if set(a) != {"nazev", "lekari"}:
                 raise ValueError("Atestace má mít klíče: nazev, lekari")
@@ -303,3 +326,8 @@ class Model:
                 # Neznámé pravidlo se nesmí potichu ignorovat.
                 raise ValueError(f"Neznámý typ pravidla: {p['typ']}")
             self.pravidla.append(PRAVIDLA[p["typ"]](self, p))
+
+    def popis(self, ident):
+        """Text pro člověka: jméno, a když se liší od ID, tak i ID."""
+        jmeno = self.jmena[ident]
+        return jmeno if jmeno == ident else f"{jmeno} [{ident}]"
