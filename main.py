@@ -37,15 +37,21 @@ def parametry(text):
 
 def main():
     data = model = vypocet = None  # po spuštění se nic nepočítá
+    os.system("")  # ve Windows konzoli zapne řídicí znaky (ESC sekvence)
     print(NAPOVEDA)
     # Log aplikace: příkazy a chyby, i ty před prvním výpočtem.
     zaznam = Zaznam(KOREN / f"application{novy_nazev()}.log")
     zaznam("start_aplikace")
     while True:
+        if vypocet is not None and vypocet.bezici():
+            print(vypocet.radek())  # tento řádek pak přepisuje sběrací vlákno
+            vypocet.ceka.set()
         try:
             prikaz, _, parametr = input("> ").strip().partition(" ")
         except (EOFError, KeyboardInterrupt):
             prikaz, parametr = "exit", ""
+        if vypocet is not None:
+            vypocet.ceka.clear()  # během výpisu příkazu nepřekreslovat
         zaznam("prikaz", prikaz=prikaz, parametr=parametr)
         bezi = vypocet is not None and vypocet.bezici()
         try:

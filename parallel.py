@@ -94,6 +94,7 @@ class Vypocet:
         self.limit, self.timeout = limit, timeout
         self.vyprsel = False
         self.zamek = threading.Lock()  # čas mění i čte hlavní a sběrací vlákno
+        self.ceka = threading.Event()  # nastaveno, když hlavní vlákno čeká v input()
         model = Model(data)
         # Prohlubujeme prefixy, dokud není dost úloh pro rovnoměrné rozdělení.
         for hloubka in range(1, len(model.sloty) + 1):
@@ -139,7 +140,11 @@ class Vypocet:
     def _sbirej(self):
         """Vlákno hlavního procesu: vybírá výsledky, aby se fronta neplnila."""
         zbyva = len(self.procesy)
+        prekresleno = time.monotonic()
         while zbyva:
+            if self.ceka.is_set() and time.monotonic() - prekresleno >= 1:
+                prekresleno = time.monotonic()
+                self._prekresli()
             if (self.timeout and self.stav == "běží" and not self.stop.is_set()
                     and self.doba() >= self.timeout):
                 self.vyprsel = True
@@ -177,6 +182,18 @@ class Vypocet:
         self.zaznam("beh_konec", na_disk=True, stav=self.stav,
                     rozpisu=self.nalezeno(), sekund=round(self.cas, 3))
         self._oznam(f"{self.stav}: {self.nalezeno()} rozpisů za {self.cas:.1f} s")
+
+    def radek(self):
+        """Stručný stav na jeden řádek."""
+        ukol, hotove = self.stav_workeru[2], self.stav_workeru[3]
+        pracuje = sum(1 for u in ukol if u)
+        return (f"[{self.stav} {self.doba():.0f} s | úlohy {sum(hotove)}/{self.pocet_uloh}"
+                f" | rozpisů {self.nalezeno()} | procesy {pracuje}/{len(self.procesy)}]")
+
+    def _prekresli(self):
+        """Přepíše řádek nad promptem a vrátí kurzor tam, kde uživatel píše."""
+        # ESC 7 uloží kurzor, ESC[1A o řádek výš, ESC[2K smaže řádek, ESC 8 zpět.
+        print(f"\x1b7\x1b[1A\r\x1b[2K{self.radek()}\x1b8", end="", flush=True)
 
     def _oznam(self, text):
         """Hlášení z vlákna na pozadí, zatímco hlavní vlákno čeká v input()."""
