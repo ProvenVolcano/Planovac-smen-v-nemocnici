@@ -6,11 +6,12 @@ from config import nacti
 from log import KOREN, Zaznam, novy_nazev
 from model import Model
 from parallel import Vypocet
+from sablona import vytvor_sablonu
 from vystup import uloz
 
 NAPOVEDA = ("load <soubor> | start [počet procesů] [limit N] [timeout sekundy] | "
             "status | pause | resume | stop | restart | "
-            "show <číslo> | save <soubor> [číslo] | exit")
+            "show <číslo> | save <soubor> [číslo] | template <soubor> | exit")
 
 
 def parametry(text):
@@ -116,6 +117,10 @@ def main():
             match prikaz:
                 case "exit":
                     break
+
+                case "template":
+                    vytvor_sablonu(parametr)
+                    print(f"Šablona uložena do {parametr}")
 
                 case "load":
                     if bezi:
