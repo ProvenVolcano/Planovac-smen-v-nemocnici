@@ -9,7 +9,7 @@ from parallel import Vypocet
 from vystup import uloz
 
 NAPOVEDA = ("load <soubor> | start [počet procesů] [limit N] [timeout sekundy] | status | pause | resume | restart | "
-            "show <číslo> | save <soubor> | log [složka] | exit")
+            "show <číslo> | save <soubor> | exit")
 
 
 def ukaz(model, rozvrh):
@@ -96,7 +96,10 @@ def main():
                 cislo = int(parametr)
                 if not 1 <= cislo <= len(vypocet.reseni):
                     raise ValueError("Takový rozpis není.")
-                ukaz(model, vypocet.reseni[cislo - 1])
+                rozvrh = vypocet.reseni[cislo - 1]
+                if model.preference:
+                    print(f"Body za preference: {model.skore(rozvrh)}")
+                ukaz(model, rozvrh)
             elif prikaz == "save":
                 uloz(parametr, model, vypocet.reseni)
                 print(f"Uloženo {len(vypocet.reseni)} z {vypocet.nalezeno()} rozpisů.")

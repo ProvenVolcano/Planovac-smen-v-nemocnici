@@ -317,8 +317,19 @@ class Model:
                       for i in range(data["obdobi"]["dny"])
                       for smena in self.smeny]
         # Doména slotu = všechny skupiny (n-tice jmen) požadované velikosti.
+        self.preference = {}  # ID lékaře -> směna, kterou má raději
+        for x in data.get("preference", []):
+            zaznam = {"typ": "preference", **x}  # kvůli stejné kontrole jako u pravidel
+            jmena = vyber_lekare(self, zaznam, "smena")
+            zkontroluj_smenu(self, x["smena"])
+            for ident in jmena:
+                if ident in self.preference:
+                    raise ValueError(f"Lékař má dvě preference: {ident}")
+                self.preference[ident] = x["smena"]
         pocty = {s: pocty_po_dnech(data["obsazeni"][s]) for s in self.smeny}
-        self.domeny = [list(combinations(self.lekari, pocty[smena][den.weekday()]))
+        # Skupiny s lepšími body se zkoušejí jako první (hlavně kvůli LIMIT).
+        self.domeny = [sorted(combinations(self.lekari, pocty[smena][den.weekday()]),
+                              key=lambda skupina: -self.body(smena, skupina))
                        for den, smena in self.sloty]
         self.pravidla = []
         for p in data["pravidla"]:
@@ -326,6 +337,15 @@ class Model:
                 # Neznámé pravidlo se nesmí potichu ignorovat.
                 raise ValueError(f"Neznámý typ pravidla: {p['typ']}")
             self.pravidla.append(PRAVIDLA[p["typ"]](self, p))
+
+    def body(self, smena, skupina):
+        """+1 za lékaře na oblíbené směně, -1 na té druhé, 0 bez preference."""
+        return sum(1 if self.preference[i] == smena else -1
+                   for i in skupina if i in self.preference)
+
+    def skore(self, rozvrh):
+        return sum(self.body(smena, skupina)
+                   for (_, smena), skupina in zip(self.sloty, rozvrh))
 
     def popis(self, ident):
         """Text pro člověka: jméno, a když se liší od ID, tak i ID."""

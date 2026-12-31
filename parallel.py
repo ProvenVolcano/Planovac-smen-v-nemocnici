@@ -95,7 +95,7 @@ class Vypocet:
         self.vyprsel = False
         self.zamek = threading.Lock()  # čas mění i čte hlavní a sběrací vlákno
         self.ceka = threading.Event()  # nastaveno, když hlavní vlákno čeká v input()
-        model = Model(data)
+        model = self.model = Model(data)
         # Prohlubujeme prefixy, dokud není dost úloh pro rovnoměrné rozdělení.
         for hloubka in range(1, len(model.sloty) + 1):
             prefixy = list(res(model, hloubka=hloubka))
@@ -169,7 +169,8 @@ class Vypocet:
                 self.zaznam("worker_hotov", worker=obsah + 1)
         for proces in self.procesy:
             proces.join()
-        self.reseni.sort()  # pořadí pak nezávisí na tom, kdo byl rychlejší
+        # Nejlepší body první; při shodě rozhodne obsah, ne rychlost procesů.
+        self.reseni.sort(key=lambda r: (-self.model.skore(r), r))
         with self.zamek:
             if self.stav == "běží":
                 self.cas += time.monotonic() - self.od
