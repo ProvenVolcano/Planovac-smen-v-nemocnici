@@ -197,9 +197,11 @@ class Vypocet:
         print(f"\x1b7\x1b[1A\r\x1b[2K{self.radek()}\x1b8", end="", flush=True)
 
     def _oznam(self, text):
-        """Hlášení z vlákna na pozadí, zatímco hlavní vlákno čeká v input()."""
+        """Hlášení z vlákna na pozadí."""
+        # Prompt znovu vypsat jen tehdy, když hlavní vlákno čeká v input().
+        prompt = "> " if self.ceka.is_set() else ""
         # flush: jinak může text zůstat v bufferu až do dalšího příkazu.
-        print(f"\n[{text}]\n> ", end="", flush=True)
+        print(f"\n[{text}]\n{prompt}", end="", flush=True)
 
     def nalezeno(self):
         return sum(self.stav_workeru[1])

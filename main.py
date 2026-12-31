@@ -8,7 +8,7 @@ from model import Model
 from parallel import Vypocet
 from vystup import uloz
 
-NAPOVEDA = ("load <soubor> | start [počet procesů] [limit N] [timeout sekundy] | status | pause | resume | restart | "
+NAPOVEDA = ("load <soubor> | start [počet procesů] [limit N] [timeout sekundy] | status | pause | resume | stop | restart | "
             "show <číslo> | save <soubor> | exit")
 
 
@@ -82,6 +82,13 @@ def main():
                                   vypocet.limit, vypocet.timeout)
                 zaznam("spusten_beh", slozka=str(vypocet.slozka))
                 print("Výpočet spuštěn znovu od začátku.")
+            elif prikaz == "stop":
+                if not bezi:
+                    print("Žádný výpočet neběží.")
+                    continue
+                vypocet.ukonci()
+                vypocet.sberac.join(timeout=10)  # počkat na seřazení výsledků
+                print(f"Stav: {vypocet.stav}")
             elif prikaz == "status":
                 vypocet.vypis_stav()
             elif prikaz == "pause":
