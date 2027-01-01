@@ -7,13 +7,13 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-import model as model_module
-from config import load_config
-from model import Model
-from output import save_csv
-from parallel import Computation
-from solver import solve
-from template import create_template
+from src import model as model_module
+from src.config import load_config
+from src.model import Model
+from src.output import save_csv
+from src.parallel import Computation
+from src.solver import solve
+from src.template import create_template
 
 
 def make_input(rules=(), doctors=("Adam", "Barbora"), days=2):

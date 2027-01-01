@@ -8,7 +8,7 @@ import threading
 from datetime import datetime
 from pathlib import Path
 
-ROOT = Path("runs")
+ROOT = Path("../runs")
 
 
 def new_name():

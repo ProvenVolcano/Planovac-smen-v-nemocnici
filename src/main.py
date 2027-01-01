@@ -9,9 +9,9 @@ from output import save_csv
 from parallel import Computation
 from template import create_template
 
-HELP = ("load <file> | start [processes] [limit N] [timeout seconds] | "
-        "status | pause | resume | stop | restart | set timeout <seconds> | "
-        "show <number> | save <file> [number] | template <file> | exit")
+HELP = (" load <file> \n start [processes] [limit N] [timeout seconds] \n "
+        "status \n pause \n resume \n stop \n restart \n set timeout <seconds> \n "
+        "show <number> \n save <file> [number] \n template <file> \n exit")
 
 
 def parse_start(text):
@@ -80,9 +80,13 @@ def show(model, computation, parameter):
     if model.preferences:
         print(f"Preference score: {model.score(schedule)}")
 
+    day_counter = 0
     for (day, shift), group in zip(model.slots, schedule):
         doctors = ", ".join(model.label(ident) for ident in group)
+        day_counter += 1
         print(f"  {day:%d.%m.%Y}  {shift:5}  {doctors}")
+        if day_counter % 2 == 0:
+            print("")
 
 
 def save(model, computation, parameter):
