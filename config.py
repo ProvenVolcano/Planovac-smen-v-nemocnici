@@ -1,22 +1,22 @@
-"""Načtení a kontrola vstupního souboru."""
+"""Loading and checking of the input file."""
 import json
 
-POVINNE_KLICE = {"obdobi", "smeny", "lekari", "obsazeni", "pravidla"}
-NEPOVINNE_KLICE = {"atestace", "preference"}
+REQUIRED_KEYS = {"period", "shifts", "doctors", "staffing", "rules"}
+OPTIONAL_KEYS = {"certifications", "preferences"}
 
 
-def nacti(cesta):
-    """Načte JSON soubor a zkontroluje jeho základní strukturu."""
+def load_config(path):
+    """Loads a JSON file and checks its basic structure."""
 
-    with open(cesta, encoding="utf-8") as soubor:
-        data = json.load(soubor)
+    with open(path, encoding="utf-8") as file:
+        data = json.load(file)
 
-    # Po odebrání nepovinných klíčů musí zbýt přesně ty povinné.
-    if set(data) - NEPOVINNE_KLICE != POVINNE_KLICE:
-        raise ValueError(f"Soubor musí obsahovat tyto klíče: {sorted(POVINNE_KLICE)}, "
-                         "případně atestace a preference")
+    # Without the optional keys, exactly the required ones must remain.
+    if set(data) - OPTIONAL_KEYS != REQUIRED_KEYS:
+        raise ValueError(f"The file must contain these keys: {sorted(REQUIRED_KEYS)}, "
+                         "optionally certifications and preferences")
 
-    if set(data["obsazeni"]) != set(data["smeny"]):
-        raise ValueError("Obsazení musí být zadáno pro každou směnu a žádnou jinou.")
+    if set(data["staffing"]) != set(data["shifts"]):
+        raise ValueError("Staffing must be given for every shift and no other.")
 
     return data

@@ -1,4 +1,4 @@
-"""Rozdělení práce mezi procesy a jejich řízení."""
+"""Splitting the work between processes and controlling them."""
 import json
 import multiprocessing as mp
 import os
@@ -8,347 +8,344 @@ import time
 import traceback
 from queue import Empty
 
-from log import KOREN, Zaznam, novy_nazev
+from log import ROOT, Logger, new_name
 from model import Model
-from solver import res
+from solver import solve
 
-MAX_ULOZIT = 100_000   # víc rozpisů se jen spočítá, neukládá
-DAVKA = 500            # po kolika rozpisech worker posílá výsledky
-KROK = 1000            # po kolika uzlech worker kontroluje pauzu a stop
-PRUBEH = 5             # po kolika sekundách worker zapíše, že stále pracuje
-
-
-class Konec(Exception):
-    """Vyskočí z rekurze, když má worker skončit."""
+MAX_STORED = 100_000   # more schedules are only counted, not stored
+BATCH = 500            # a worker sends results after this many schedules
+STEP = 1000            # a worker checks pause and stop after this many nodes
+PROGRESS = 5           # after this many seconds a worker logs that it still works
 
 
-def zaber_misto(limit, prideleno):
-    """Zabere pořadové číslo pro další rozpis. Vrací None, když už je plno."""
+class Stop(Exception):
+    """Jumps out of the recursion when a worker has to end."""
 
-    # Pod zámkem, aby dva procesy nezabraly totéž poslední místo.
-    with prideleno.get_lock():
-        if prideleno.value >= limit:
+
+def claim_place(limit, claimed):
+    """Claims the number of the next schedule. Returns None when it is full."""
+
+    # Under a lock, so two processes never claim the same last place.
+    with claimed.get_lock():
+        if claimed.value >= limit:
             return None
 
-        prideleno.value += 1
-        return prideleno.value
+        claimed.value += 1
+        return claimed.value
 
 
-def worker(cislo, data, ukoly, vysledky, bezi, stop, stav, limit, prideleno, slozka):
-    """Kód jednoho procesu. Bere úlohy z fronty, dokud nedostane None."""
-    signal.signal(signal.SIGINT, signal.SIG_IGN)  # Ctrl+C řeší jen hlavní proces
+def worker(number, data, tasks, results, running, stop, state, limit, claimed, folder):
+    """Code of one process. Takes tasks from the queue until it gets None."""
+    signal.signal(signal.SIGINT, signal.SIG_IGN)  # only the main process handles Ctrl+C
 
-    model = Model(data)  # funkce pravidel nejdou poslat, každý si je vytvoří
-    uzly, nalezeno, ukol, hotove = stav  # každý worker zapisuje jen na svůj index
-    davka, odeslano = [], 0
+    model = Model(data)  # rule functions cannot be sent, every process builds its own
+    nodes, found, task, done = state  # a worker writes only to its own index
+    batch, sent = [], 0
 
-    zaznam = Zaznam(slozka / f"worker_{cislo + 1}.log")  # vlastní soubor, bez zámku
-    zaznam("worker_start")
-    posledni_hlaseni = time.monotonic()
+    log = Logger(folder / f"worker_{number + 1}.log")  # own file, no lock needed
+    log("worker_start")
+    last_report = time.monotonic()
 
-    def kontrola():
-        nonlocal posledni_hlaseni
-        uzly[cislo] += 1
+    def on_node():
+        nonlocal last_report
+        nodes[number] += 1
 
-        if uzly[cislo] % KROK == 0:
-            if not bezi.is_set():
-                zaznam("pozastaven", ukol=ukol[cislo])
-                bezi.wait()  # při pauze tady proces spí
-                zaznam("pokracuje", ukol=ukol[cislo])
+        if nodes[number] % STEP == 0:
+            if not running.is_set():
+                log("paused", task=task[number])
+                running.wait()  # the process sleeps here during a pause
+                log("resumed", task=task[number])
 
-            if time.monotonic() - posledni_hlaseni >= PRUBEH:
-                posledni_hlaseni = time.monotonic()
-                zaznam("prubeh", ukol=ukol[cislo], uzlu=uzly[cislo],
-                       rozpisu=nalezeno[cislo])
+            if time.monotonic() - last_report >= PROGRESS:
+                last_report = time.monotonic()
+                log("progress", task=task[number], nodes=nodes[number],
+                    solutions=found[number])
 
             if stop.is_set():
-                raise Konec
+                raise Stop
 
     try:
-        while (uloha := ukoly.get()) is not None:
-            bezi.wait()
+        while (item := tasks.get()) is not None:
+            running.wait()
             if stop.is_set():
                 break
 
-            ukol[cislo], prefix = uloha
-            zaznam("uloha_start", ukol=ukol[cislo], prefix=prefix)
-            pred, od = nalezeno[cislo], time.monotonic()
+            task[number], prefix = item
+            log("task_start", task=task[number], prefix=prefix)
+            before, since = found[number], time.monotonic()
 
-            for rozvrh in res(model, prefix, kontrola=kontrola):
+            for schedule in solve(model, prefix, on_node=on_node):
                 if limit:
-                    misto = zaber_misto(limit, prideleno)
-                    if misto is None:
-                        raise Konec
+                    place = claim_place(limit, claimed)
+                    if place is None:
+                        raise Stop
 
-                    if misto == limit:
-                        stop.set()  # limit je naplněn, končí všichni
-                        zaznam("limit_dosazen", ukol=ukol[cislo])
+                    if place == limit:
+                        stop.set()  # the limit is full, everybody ends
+                        log("limit_reached", task=task[number])
 
-                nalezeno[cislo] += 1
-                if odeslano < MAX_ULOZIT:
-                    davka.append(rozvrh)
-                    odeslano += 1
-                    if len(davka) == DAVKA:
-                        vysledky.put(("davka", davka))
-                        davka = []
+                found[number] += 1
+                if sent < MAX_STORED:
+                    batch.append(schedule)
+                    sent += 1
+                    if len(batch) == BATCH:
+                        results.put(("batch", batch))
+                        batch = []
 
-            zaznam("uloha_konec", na_disk=True, ukol=ukol[cislo],
-                   rozpisu=nalezeno[cislo] - pred,
-                   sekund=round(time.monotonic() - od, 3))
-            hotove[cislo] += 1
-            ukol[cislo] = 0
+            log("task_end", to_disk=True, task=task[number],
+                solutions=found[number] - before,
+                seconds=round(time.monotonic() - since, 3))
+            done[number] += 1
+            task[number] = 0
 
-    except Konec:
-        zaznam("uloha_prerusena", ukol=ukol[cislo])
+    except Stop:
+        log("task_interrupted", task=task[number])
     except Exception:
-        zaznam("chyba", na_disk=True, popis=traceback.format_exc())
+        log("error", to_disk=True, description=traceback.format_exc())
         raise
 
-    zaznam("worker_konec", na_disk=True, uzlu=uzly[cislo], rozpisu=nalezeno[cislo])
-    vysledky.put(("davka", davka))
-    vysledky.put(("konec", cislo))
+    log("worker_end", to_disk=True, nodes=nodes[number], solutions=found[number])
+    results.put(("batch", batch))
+    results.put(("end", number))
 
 
-class Vypocet:
-    """Jeden běh hledání. Žije v hlavním procesu."""
+class Computation:
+    """One run of the search. Lives in the main process."""
 
-    def __init__(self, data, pocet, limit=None, timeout=None):
-        """Připraví úlohy, spustí procesy a sběrací vlákno."""
+    def __init__(self, data, count, limit=None, timeout=None):
+        """Prepares tasks, starts the processes and the collector thread."""
 
         self.limit, self.timeout = limit, timeout
-        self.vyprsel = False
-        self.zamek = threading.Lock()  # čas mění i čte hlavní a sběrací vlákno
-        self.ceka = threading.Event()  # nastaveno, když hlavní vlákno čeká v input()
+        self.timed_out = False
+        self.lock = threading.Lock()  # main and collector thread both use the time
+        self.awaiting_input = threading.Event()  # set while the main thread is in input()
         self.model = Model(data)
-        prefixy, hloubka = self._priprav_prefixy(pocet)
-        self.pocet_uloh = len(prefixy)
+        prefixes, depth = self._prepare_prefixes(count)
+        self.task_count = len(prefixes)
 
-        self._zaloz_log(data, pocet, hloubka)
-        self._vytvor_procesy(data, pocet, prefixy)
+        self._create_log(data, count, depth)
+        self._create_processes(data, count, prefixes)
 
-        self.reseni = []
-        self.stav = "běží"
-        self.cas, self.od = 0.0, time.monotonic()  # měří se jen čas bez pauz
+        self.solutions = []
+        self.status = "running"
+        self.elapsed, self.since = 0.0, time.monotonic()  # pauses are not measured
 
-        for proces in self.procesy:
-            proces.start()
-        self.zaznam("procesy_spusteny", pid_procesu=[p.pid for p in self.procesy])
+        for process in self.processes:
+            process.start()
+        self.log("processes_started", process_pids=[p.pid for p in self.processes])
 
-        self.sberac = threading.Thread(target=self._sbirej, name="sberac", daemon=True)
-        self.sberac.start()
+        self.collector = threading.Thread(target=self._collect, name="collector",
+                                          daemon=True)
+        self.collector.start()
 
-    def _priprav_prefixy(self, pocet):
-        """Prohlubuje začátky rozpisů, dokud není dost úloh pro rovnoměrné rozdělení."""
+    def _prepare_prefixes(self, count):
+        """Deepens the schedule beginnings until there are enough tasks to balance."""
 
-        for hloubka in range(1, len(self.model.sloty) + 1):
-            prefixy = list(res(self.model, hloubka=hloubka))
-            if len(prefixy) >= 50 * pocet:
+        for depth in range(1, len(self.model.slots) + 1):
+            prefixes = list(solve(self.model, depth=depth))
+            if len(prefixes) >= 50 * count:
                 break
 
-        return prefixy, hloubka
+        return prefixes, depth
 
-    def _zaloz_log(self, data, pocet, hloubka):
-        """Vytvoří složku běhu, uloží do ní zadání a zapíše začátek."""
+    def _create_log(self, data, count, depth):
+        """Creates the run folder, stores the input there and logs the start."""
 
-        self.slozka = KOREN / novy_nazev()
-        self.zaznam = Zaznam(self.slozka / "main.log")
+        self.folder = ROOT / new_name()
+        self.log = Logger(self.folder / "main.log")
 
-        with open(self.slozka / "konfigurace.json", "w", encoding="utf-8") as soubor:
-            json.dump(data, soubor, ensure_ascii=False, indent=2)
-            soubor.flush()
-            os.fsync(soubor.fileno())
+        with open(self.folder / "config.json", "w", encoding="utf-8") as file:
+            json.dump(data, file, ensure_ascii=False, indent=2)
+            file.flush()
+            os.fsync(file.fileno())
 
-        self.zaznam("beh_start", na_disk=True, procesy=pocet, limit=self.limit,
-                    timeout=self.timeout, uloh=self.pocet_uloh, hloubka=hloubka)
+        self.log("run_start", to_disk=True, processes=count, limit=self.limit,
+                 timeout=self.timeout, tasks=self.task_count, depth=depth)
 
-    def _vytvor_procesy(self, data, pocet, prefixy):
-        """Vytvoří fronty, sdílené objekty a (zatím nespuštěné) procesy."""
+    def _create_processes(self, data, count, prefixes):
+        """Creates queues, shared objects and (not yet started) processes."""
 
-        ctx = mp.get_context("spawn")  # stejné chování na Windows i Linuxu
+        ctx = mp.get_context("spawn")  # same behaviour on Windows and Linux
 
-        self.ukoly, self.vysledky = ctx.Queue(), ctx.Queue()
-        self.bezi, self.stop = ctx.Event(), ctx.Event()
-        self.bezi.set()
-        self.prideleno = ctx.Value("q", 0)  # počítadlo pro LIMIT, má vlastní zámek
+        self.tasks, self.results = ctx.Queue(), ctx.Queue()
+        self.running, self.stop_event = ctx.Event(), ctx.Event()
+        self.running.set()
+        self.claimed = ctx.Value("q", 0)  # counter for LIMIT, has its own lock
 
-        # Sdílená pole bez zámku: do každého prvku zapisuje jediný proces.
-        # Pořadí: uzly, nalezeno, ukol, hotove.
-        self.stav_workeru = [ctx.Array("q", pocet, lock=False) for _ in range(4)]
+        # Shared arrays without a lock: each item is written by a single process.
+        # Order: nodes, found, task, done.
+        self.worker_state = [ctx.Array("q", count, lock=False) for _ in range(4)]
 
-        self.ukoly.cancel_join_thread()  # po stopu mohou úlohy zůstat ve frontě
-        for uloha in enumerate(prefixy, 1):
-            self.ukoly.put(uloha)
+        self.tasks.cancel_join_thread()  # tasks may stay in the queue after a stop
+        for item in enumerate(prefixes, 1):
+            self.tasks.put(item)
+        for _ in range(count):
+            self.tasks.put(None)  # one end mark for every process
 
-        for _ in range(pocet):
-            self.ukoly.put(None)  # pro každý proces jedna značka konce
+        self.processes = []
+        for i in range(count):
+            arguments = (i, data, self.tasks, self.results, self.running, self.stop_event,
+                         self.worker_state, self.limit, self.claimed, self.folder)
+            process = ctx.Process(target=worker, args=arguments, daemon=True)
+            self.processes.append(process)
 
-        self.procesy = []
-        for i in range(pocet):
-            argumenty = (i, data, self.ukoly, self.vysledky, self.bezi, self.stop,
-                         self.stav_workeru, self.limit, self.prideleno, self.slozka)
-            proces = ctx.Process(target=worker, args=argumenty, daemon=True)
-            self.procesy.append(proces)
+    def _collect(self):
+        """Thread of the main process: takes results so the queue does not fill up."""
 
-    def _sbirej(self):
-        """Vlákno hlavního procesu: vybírá výsledky, aby se fronta neplnila."""
+        remaining = len(self.processes)  # processes that have not reported yet
+        redrawn = time.monotonic()
 
-        zbyva = len(self.procesy)  # kolik procesů se ještě neohlásilo
-        prekresleno = time.monotonic()
+        while remaining:
+            # Refresh the status line once a second.
+            if self.awaiting_input.is_set() and time.monotonic() - redrawn >= 1:
+                redrawn = time.monotonic()
+                self._redraw()
 
-        while zbyva:
-            # Jednou za sekundu obnovit stavový řádek.
-            if self.ceka.is_set() and time.monotonic() - prekresleno >= 1:
-                prekresleno = time.monotonic()
-                self._prekresli()
-
-            self._hlidej_timeout()
+            self._watch_timeout()
 
             try:
-                druh, obsah = self.vysledky.get(timeout=0.2)
+                kind, content = self.results.get(timeout=0.2)
             except Empty:
-                if any(p.exitcode not in (None, 0) for p in self.procesy):
-                    self._ukonci_po_padu()
+                if any(p.exitcode not in (None, 0) for p in self.processes):
+                    self._end_after_crash()
                     return
                 continue
 
-            if druh == "davka":
-                volne_misto = MAX_ULOZIT - len(self.reseni)
-                self.reseni.extend(obsah[:volne_misto])
-            else:  # "konec": obsah je číslo workera
-                zbyva -= 1
-                self.zaznam("worker_hotov", worker=obsah + 1)
+            if kind == "batch":
+                free = MAX_STORED - len(self.solutions)
+                self.solutions.extend(content[:free])
+            else:  # "end": content is the worker number
+                remaining -= 1
+                self.log("worker_done", worker=content + 1)
 
-        self._dokonci()
+        self._finish()
 
-    def nastav_timeout(self, timeout):
-        """Změní timeout běžícího výpočtu. None znamená bez časového limitu."""
+    def set_timeout(self, timeout):
+        """Changes the timeout of a running computation. None means no time limit."""
 
-        if self.stop.is_set():
-            raise ValueError("Výpočet už končí, timeout nelze změnit.")
+        if self.stop_event.is_set():
+            raise ValueError("The computation is ending, the timeout cannot be changed.")
 
-        self.timeout = timeout  # sběrací vlákno si novou hodnotu přečte samo
-        self.zaznam("zmena_timeoutu", timeout=timeout, uplynulo=round(self.doba(), 1))
+        self.timeout = timeout  # the collector thread reads the new value by itself
+        self.log("timeout_changed", timeout=timeout, elapsed=round(self.duration(), 1))
 
-    def _hlidej_timeout(self):
-        timeout = self.timeout  # kopie: hlavní vlákno ho může právě měnit
-        if not timeout or self.stav != "běží" or self.stop.is_set():
+    def _watch_timeout(self):
+        timeout = self.timeout  # a copy: the main thread may be changing it
+        if not timeout or self.status != "running" or self.stop_event.is_set():
             return
 
-        if self.doba() >= timeout:
-            self.vyprsel = True
-            self.zaznam("timeout")
-            self.stop.set()
+        if self.duration() >= timeout:
+            self.timed_out = True
+            self.log("timeout")
+            self.stop_event.set()
 
-    def _ukonci_po_padu(self):
-        """Některý proces spadl: ukončí i ostatní."""
+    def _end_after_crash(self):
+        """A process crashed: ends the others too."""
 
-        self.stav = "chyba: některý proces spadl"
-        self.zaznam("proces_spadl",
-                    navratove_kody=[p.exitcode for p in self.procesy])
-        self._zabij()
-        self.zaznam("beh_konec", na_disk=True, stav=self.stav)
-        self._oznam(self.stav)
+        self.status = "error: a process crashed"
+        self.log("process_crashed",
+                 exit_codes=[p.exitcode for p in self.processes])
+        self._kill()
+        self.log("run_end", to_disk=True, status=self.status)
+        self._announce(self.status)
 
-    def _dokonci(self):
-        """Všechny procesy se ohlásily: seřadí výsledky a určí konečný stav."""
+    def _finish(self):
+        """All processes reported: sorts the results and sets the final status."""
 
-        for proces in self.procesy:
-            proces.join()
+        for process in self.processes:
+            process.join()
 
-        # Nejlepší body první; při shodě rozhodne obsah, ne rychlost procesů.
-        self.reseni.sort(key=lambda r: (-self.model.skore(r), r))
+        # Best score first; on a tie the content decides, not the speed of processes.
+        self.solutions.sort(key=lambda s: (-self.model.score(s), s))
 
-        with self.zamek:
-            if self.stav == "běží":
-                self.cas += time.monotonic() - self.od
+        with self.lock:
+            if self.status == "running":
+                self.elapsed += time.monotonic() - self.since
 
-            if self.vyprsel:
-                self.stav = "timeout"
-            elif self.limit and self.prideleno.value >= self.limit:
-                self.stav = "limit"
-            elif self.stop.is_set():
-                self.stav = "ukončeno"
+            if self.timed_out:
+                self.status = "timeout"
+            elif self.limit and self.claimed.value >= self.limit:
+                self.status = "limit"
+            elif self.stop_event.is_set():
+                self.status = "stopped"
             else:
-                self.stav = "hotovo"
+                self.status = "finished"
 
-        self.zaznam("beh_konec", na_disk=True, stav=self.stav,
-                    rozpisu=self.nalezeno(), sekund=round(self.cas, 3))
-        self._oznam(f"{self.stav}: {self.nalezeno()} rozpisů za {self.cas:.1f} s")
+        self.log("run_end", to_disk=True, status=self.status,
+                 solutions=self.found_count(), seconds=round(self.elapsed, 3))
+        self._announce(f"{self.status}: {self.found_count()} schedules "
+                       f"in {self.elapsed:.1f} s")
 
-    def radek(self):
-        """Stručný stav na jeden řádek."""
-        ukol, hotove = self.stav_workeru[2], self.stav_workeru[3]
-        pracuje = sum(1 for u in ukol if u)
+    def status_line(self):
+        """Short status on one line."""
+        task, done = self.worker_state[2], self.worker_state[3]
+        busy = sum(1 for t in task if t)
+        return (f"[{self.status} {self.duration():.0f} s | tasks {sum(done)}/{self.task_count}"
+                f" | schedules {self.found_count()} | processes {busy}/{len(self.processes)}]")
 
-        return (f"[{self.stav} {self.doba():.0f} s | úlohy {sum(hotove)}/{self.pocet_uloh}"
-                f" | rozpisů {self.nalezeno()} | procesy {pracuje}/{len(self.procesy)}]")
+    def _redraw(self):
+        """Rewrites the line above the prompt and puts the cursor back."""
+        # ESC 7 saves the cursor, ESC[1A goes up, ESC[2K clears the line, ESC 8 returns.
+        print(f"\x1b7\x1b[1A\r\x1b[2K{self.status_line()}\x1b8", end="", flush=True)
 
-    def _prekresli(self):
-        """Přepíše řádek nad promptem a vrátí kurzor tam, kde uživatel píše."""
-        # ESC 7 uloží kurzor, ESC[1A o řádek výš, ESC[2K smaže řádek, ESC 8 zpět.
-        print(f"\x1b7\x1b[1A\r\x1b[2K{self.radek()}\x1b8", end="", flush=True)
-
-    def _oznam(self, text):
-        """Hlášení z vlákna na pozadí."""
-        # Prompt znovu vypsat jen tehdy, když hlavní vlákno čeká v input().
-        prompt = "> " if self.ceka.is_set() else ""
-        # flush: jinak může text zůstat v bufferu až do dalšího příkazu.
+    def _announce(self, text):
+        """Message from the background thread."""
+        # Print the prompt again only if the main thread is waiting in input().
+        prompt = "> " if self.awaiting_input.is_set() else ""
+        # flush: otherwise the text may stay in the buffer until the next command.
         print(f"\n[{text}]\n{prompt}", end="", flush=True)
 
-    def nalezeno(self):
-        return sum(self.stav_workeru[1])
+    def found_count(self):
+        return sum(self.worker_state[1])
 
-    def bezici(self):
-        return self.stav in ("běží", "pozastaveno")
+    def is_active(self):
+        return self.status in ("running", "paused")
 
-    def doba(self):
-        """Čistý čas výpočtu bez pauz."""
-        with self.zamek:
-            if self.stav == "běží":
-                return self.cas + time.monotonic() - self.od
-            return self.cas
+    def duration(self):
+        """Pure computation time without pauses."""
+        with self.lock:
+            if self.status == "running":
+                return self.elapsed + time.monotonic() - self.since
+            return self.elapsed
 
-    def pauza(self):
-        with self.zamek:
-            if self.stav == "běží" and not self.stop.is_set():
-                self.bezi.clear()
-                self.cas += time.monotonic() - self.od
-                self.stav = "pozastaveno"
-                self.zaznam("pauza")
+    def pause(self):
+        with self.lock:
+            if self.status == "running" and not self.stop_event.is_set():
+                self.running.clear()
+                self.elapsed += time.monotonic() - self.since
+                self.status = "paused"
+                self.log("pause")
 
-    def pokracuj(self):
-        with self.zamek:
-            if self.stav == "pozastaveno":
-                self.od = time.monotonic()
-                self.stav = "běží"
-                self.bezi.set()
-                self.zaznam("pokracovani")
+    def resume(self):
+        with self.lock:
+            if self.status == "paused":
+                self.since = time.monotonic()
+                self.status = "running"
+                self.running.set()
+                self.log("resume")
 
-    def vypis_stav(self):
-        uzly, nalezeno, ukol, hotove = self.stav_workeru
-        print(f"Stav: {self.stav}, čas {self.doba():.1f} s, "
-              f"úlohy {sum(hotove)}/{self.pocet_uloh}, rozpisů {self.nalezeno()}")
+    def print_status(self):
+        nodes, found, task, done = self.worker_state
+        print(f"Status: {self.status}, time {self.duration():.1f} s, "
+              f"tasks {sum(done)}/{self.task_count}, schedules {self.found_count()}")
+        for i, process in enumerate(self.processes):
+            activity = f"task {task[i]}" if task[i] else "no task"
+            if not process.is_alive():
+                activity = "ended"
+            print(f"  worker {i + 1} (PID {process.pid}): {activity}, "
+                  f"nodes {nodes[i]}, schedules {found[i]}")
 
-        for i, proces in enumerate(self.procesy):
-            cinnost = f"úloha {ukol[i]}" if ukol[i] else "bez úlohy"
-            if not proces.is_alive():
-                cinnost = "skončil"
+    def _kill(self):
+        for process in self.processes:
+            if process.is_alive():
+                self.log("forced_termination", process_pid=process.pid)
+                process.terminate()
 
-            print(f"  worker {i + 1} (PID {proces.pid}): {cinnost}, "
-                  f"uzlů {uzly[i]}, rozpisů {nalezeno[i]}")
-
-    def _zabij(self):
-        for proces in self.procesy:
-            if proces.is_alive():
-                self.zaznam("nasilne_ukonceni", pid_procesu=proces.pid)
-                proces.terminate()
-
-    def ukonci(self):
-        if self.bezici():
-            self.zaznam("ukonceni_uzivatelem", na_disk=True)
-
-        self.stop.set()
-        self.bezi.set()  # probudí pozastavené, aby mohli skončit
-        self.sberac.join(timeout=3)
-        self._zabij()  # pojistka, kdyby některý neskončil sám
-        self.ukoly.cancel_join_thread()  # nečekat na nevybrané úlohy
+    def shutdown(self):
+        if self.is_active():
+            self.log("stopped_by_user", to_disk=True)
+        self.stop_event.set()
+        self.running.set()  # wakes paused workers so they can end
+        self.collector.join(timeout=3)
+        self._kill()  # safety net if some did not end by themselves
+        self.tasks.cancel_join_thread()  # do not wait for unread tasks

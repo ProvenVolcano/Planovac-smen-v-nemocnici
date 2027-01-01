@@ -1,225 +1,225 @@
-"""Konzolové ovládání."""
+"""Console control."""
 import os
 import traceback
 
-from config import nacti
-from log import KOREN, Zaznam, novy_nazev
+from config import load_config
+from log import ROOT, Logger, new_name
 from model import Model
-from parallel import Vypocet
-from sablona import vytvor_sablonu
-from vystup import uloz
+from output import save_csv
+from parallel import Computation
+from template import create_template
 
-NAPOVEDA = ("load <soubor> | start [počet procesů] [limit N] [timeout sekundy] | "
-            "status | pause | resume | stop | restart | set timeout <sekundy> | "
-            "show <číslo> | save <soubor> [číslo] | template <soubor> | exit")
+HELP = ("load <file> | start [processes] [limit N] [timeout seconds] | "
+        "status | pause | resume | stop | restart | set timeout <seconds> | "
+        "show <number> | save <file> [number] | template <file> | exit")
 
 
-def parametry(text):
-    """Rozebere parametry příkazu start, např. '4 limit 10 timeout 30'."""
+def parse_start(text):
+    """Parses the parameters of start, e.g. '4 limit 10 timeout 30'."""
 
-    casti = text.split()
+    parts = text.split()
 
-    # Počet procesů je nepovinný, výchozí je počet jader.
-    if casti and casti[0].isdigit():
-        pocet = int(casti.pop(0))
+    # The number of processes is optional, the default is the number of cores.
+    if parts and parts[0].isdigit():
+        count = int(parts.pop(0))
     else:
-        pocet = os.cpu_count()
+        count = os.cpu_count()
 
-    if not 1 <= pocet <= 60:  # Windows čeká nejvýš na 63 objektů
-        raise ValueError("Počet procesů musí být 1 až 60.")
+    if not 1 <= count <= 60:  # Windows can wait for at most 63 objects
+        raise ValueError("The number of processes must be 1 to 60.")
 
-    typy = {"limit": int, "timeout": float}
-    volby = {}
+    types = {"limit": int, "timeout": float}
+    options = {}
 
-    # Zbytek jsou dvojice: název a hodnota.
-    while casti:
-        if len(casti) < 2 or casti[0] not in typy:
-            raise ValueError("Použití: start [procesy] [limit N] [timeout sekundy]")
+    # The rest are pairs: name and value.
+    while parts:
+        if len(parts) < 2 or parts[0] not in types:
+            raise ValueError("Usage: start [processes] [limit N] [timeout seconds]")
 
-        nazev, hodnota = casti.pop(0), casti.pop(0)
-        volby[nazev] = typy[nazev](hodnota)
+        name, value = parts.pop(0), parts.pop(0)
+        options[name] = types[name](value)
 
-        if not volby[nazev] > 0:
-            raise ValueError(f"Hodnota {nazev} musí být kladná.")
+        if not options[name] > 0:
+            raise ValueError(f"The value of {name} must be positive.")
 
-    return pocet, volby
-
-
-def vyber_rozpis(vypocet, text):
-    """Z textu s číslem vrátí toto číslo a příslušný rozpis."""
-
-    cislo = int(text)
-    if not 1 <= cislo <= len(vypocet.reseni):
-        raise ValueError("Takový rozpis není.")
-
-    return cislo, vypocet.reseni[cislo - 1]
+    return count, options
 
 
-def ukaz(model, vypocet, parametr):
-    """Příkaz show: vypíše jeden rozpis."""
+def pick_schedule(computation, text):
+    """From text with a number returns the number and the schedule."""
 
-    _, rozvrh = vyber_rozpis(vypocet, parametr)
+    number = int(text)
+    if not 1 <= number <= len(computation.solutions):
+        raise ValueError("There is no such schedule.")
 
-    if model.preference:
-        print(f"Body za preference: {model.skore(rozvrh)}")
-
-    for (den, smena), skupina in zip(model.sloty, rozvrh):
-        lekari = ", ".join(model.popis(ident) for ident in skupina)
-        print(f"  {den:%d.%m.%Y}  {smena:4}  {lekari}")
+    return number, computation.solutions[number - 1]
 
 
-def uloz_rozpisy(model, vypocet, parametr):
-    """Příkaz save: uloží všechny rozpisy, nebo jeden podle čísla."""
+def show(model, computation, parameter):
+    """Command show: prints one schedule."""
 
-    casti = parametr.split()
-    if len(casti) not in (1, 2):
-        raise ValueError("Použití: save <soubor> [číslo rozpisu]")
+    _, schedule = pick_schedule(computation, parameter)
 
-    if len(casti) == 2:
-        prvni, rozvrh = vyber_rozpis(vypocet, casti[1])
-        vybrane = [rozvrh]
+    if model.preferences:
+        print(f"Preference score: {model.score(schedule)}")
+
+    for (day, shift), group in zip(model.slots, schedule):
+        doctors = ", ".join(model.label(ident) for ident in group)
+        print(f"  {day:%d.%m.%Y}  {shift:5}  {doctors}")
+
+
+def save(model, computation, parameter):
+    """Command save: saves all schedules, or one by its number."""
+
+    parts = parameter.split()
+    if len(parts) not in (1, 2):
+        raise ValueError("Usage: save <file> [schedule number]")
+
+    if len(parts) == 2:
+        first, schedule = pick_schedule(computation, parts[1])
+        selected = [schedule]
     else:
-        prvni, vybrane = 1, vypocet.reseni
+        first, selected = 1, computation.solutions
 
-    uloz(casti[0], model, vybrane, prvni)
-    print(f"Uloženo {len(vybrane)} z {vypocet.nalezeno()} rozpisů.")
+    save_csv(parts[0], model, selected, first)
+    print(f"Saved {len(selected)} of {computation.found_count()} schedules.")
 
 
-def nastav(vypocet, parametr):
-    """Příkaz set: za běhu změní timeout. Hodnota 0 ho zruší."""
+def change_setting(computation, parameter):
+    """Command set: changes the timeout while running. Value 0 cancels it."""
 
-    casti = parametr.split()
-    if len(casti) != 2 or casti[0] != "timeout":
-        raise ValueError("Použití: set timeout <sekundy>, 0 timeout zruší")
+    parts = parameter.split()
+    if len(parts) != 2 or parts[0] != "timeout":
+        raise ValueError("Usage: set timeout <seconds>, 0 cancels the timeout")
 
-    sekundy = float(casti[1])
-    if not sekundy >= 0:
-        raise ValueError("Timeout nesmí být záporný.")
+    seconds = float(parts[1])
+    if not seconds >= 0:
+        raise ValueError("The timeout must not be negative.")
 
-    vypocet.nastav_timeout(sekundy or None)
-    print(f"Timeout: {sekundy} s" if sekundy else "Timeout zrušen.")
+    computation.set_timeout(seconds or None)
+    print(f"Timeout: {seconds} s" if seconds else "Timeout cancelled.")
 
 
 def main():
-    data = model = vypocet = None  # po spuštění se nic nepočítá
+    data = model = computation = None  # nothing is computed after the start
 
-    os.system("")  # ve Windows konzoli zapne řídicí znaky (ESC sekvence)
-    print(NAPOVEDA)
+    os.system("")  # turns on ESC sequences in the Windows console
+    print(HELP)
 
-    # Log aplikace: příkazy a chyby, i ty před prvním výpočtem.
-    zaznam = Zaznam(KOREN / f"aplikace_{novy_nazev()}.log")
-    zaznam("start_aplikace")
+    # Application log: commands and errors, also those before the first computation.
+    log = Logger(ROOT / f"app_{new_name()}.log")
+    log("app_start")
 
     while True:
-        if vypocet is not None and vypocet.bezici():
-            print(vypocet.radek())  # tento řádek pak přepisuje sběrací vlákno
-            vypocet.ceka.set()
+        if computation is not None and computation.is_active():
+            print(computation.status_line())  # the collector thread rewrites this line
+            computation.awaiting_input.set()
 
         try:
-            prikaz, _, parametr = input("> ").strip().partition(" ")
+            command, _, parameter = input("> ").strip().partition(" ")
         except (EOFError, KeyboardInterrupt):
-            prikaz, parametr = "exit", ""
+            command, parameter = "exit", ""
 
-        if vypocet is not None:
-            vypocet.ceka.clear()  # během výpisu příkazu nepřekreslovat
+        if computation is not None:
+            computation.awaiting_input.clear()  # no redrawing while a command prints
 
-        zaznam("prikaz", prikaz=prikaz, parametr=parametr)
-        bezi = vypocet is not None and vypocet.bezici()
+        log("command", command=command, parameter=parameter)
+        active = computation is not None and computation.is_active()
 
         try:
-            # Na pořadí záleží: větve "case _ if ..." zastaví příkazy,
-            # které v daném stavu ještě nejde použít.
-            match prikaz:
+            # The order matters: the "case _ if ..." branches stop commands
+            # that cannot be used in the current state yet.
+            match command:
                 case "exit":
                     break
 
                 case "template":
-                    vytvor_sablonu(parametr)
-                    print(f"Šablona uložena do {parametr}")
+                    create_template(parameter)
+                    print(f"Template saved to {parameter}")
 
                 case "load":
-                    if bezi:
-                        print("Během výpočtu nelze načítat.")
+                    if active:
+                        print("Cannot load during a computation.")
                         continue
 
-                    nova = nacti(parametr)
-                    model, data, vypocet = Model(nova), nova, None
-                    print("Načteno.")
+                    new_data = load_config(parameter)
+                    model, data, computation = Model(new_data), new_data, None
+                    print("Loaded.")
 
                 case _ if model is None:
-                    print("Nejdřív použij: load <soubor>")
+                    print("First use: load <file>")
 
                 case "start":
-                    if bezi:
-                        print("Výpočet už běží.")
+                    if active:
+                        print("A computation is already running.")
                         continue
 
-                    pocet, volby = parametry(parametr)
-                    vypocet = Vypocet(data, pocet, **volby)
-                    zaznam("spusten_beh", slozka=str(vypocet.slozka))
-                    print(f"Spuštěno procesů: {pocet}")
+                    count, options = parse_start(parameter)
+                    computation = Computation(data, count, **options)
+                    log("run_started", folder=str(computation.folder))
+                    print(f"Processes started: {count}")
 
-                case _ if vypocet is None:
-                    print("Nejdřív použij: start")
+                case _ if computation is None:
+                    print("First use: start")
 
                 case "restart":
-                    vypocet.ukonci()  # staré procesy musí skončit dřív, než vzniknou nové
-                    vypocet = Vypocet(data, len(vypocet.procesy),
-                                      vypocet.limit, vypocet.timeout)
-                    zaznam("spusten_beh", slozka=str(vypocet.slozka))
-                    print("Výpočet spuštěn znovu od začátku.")
+                    computation.shutdown()  # old processes must end before new ones start
+                    computation = Computation(data, len(computation.processes),
+                                              computation.limit, computation.timeout)
+                    log("run_started", folder=str(computation.folder))
+                    print("The computation was started again from the beginning.")
 
                 case "stop":
-                    if not bezi:
-                        print("Žádný výpočet neběží.")
+                    if not active:
+                        print("No computation is running.")
                         continue
 
-                    vypocet.ukonci()
-                    vypocet.sberac.join(timeout=10)  # počkat na seřazení výsledků
-                    print(f"Stav: {vypocet.stav}")
+                    computation.shutdown()
+                    computation.collector.join(timeout=10)  # wait for the sorting
+                    print(f"Status: {computation.status}")
 
                 case "set":
-                    if not bezi:
-                        print("Žádný výpočet neběží.")
+                    if not active:
+                        print("No computation is running.")
                         continue
 
-                    nastav(vypocet, parametr)
+                    change_setting(computation, parameter)
 
                 case "status":
-                    vypocet.vypis_stav()
+                    computation.print_status()
 
                 case "pause":
-                    vypocet.pauza()
-                    print(f"Stav: {vypocet.stav}")
+                    computation.pause()
+                    print(f"Status: {computation.status}")
 
                 case "resume":
-                    vypocet.pokracuj()
-                    print(f"Stav: {vypocet.stav}")
+                    computation.resume()
+                    print(f"Status: {computation.status}")
 
-                case _ if bezi:
-                    print("Tento příkaz lze použít až po skončení výpočtu.")
+                case _ if active:
+                    print("This command can be used only after the computation ends.")
 
                 case "show":
-                    ukaz(model, vypocet, parametr)
+                    show(model, computation, parameter)
 
                 case "save":
-                    uloz_rozpisy(model, vypocet, parametr)
+                    save(model, computation, parameter)
 
                 case _:
-                    print(NAPOVEDA)
+                    print(HELP)
 
-        except (OSError, ValueError, KeyError, TypeError) as chyba:
-            zaznam("chyba", popis=repr(chyba))
-            print(f"Chyba: {chyba!r}")
+        except (OSError, ValueError, KeyError, TypeError) as error:
+            log("error", description=repr(error))
+            print(f"Error: {error!r}")
 
-        except Exception:  # nečekaná chyba: zapsat a nechat aplikaci běžet
-            zaznam("necekana_chyba", na_disk=True, popis=traceback.format_exc())
-            print("Nečekaná chyba, podrobnosti jsou v logu aplikace.")
+        except Exception:  # unexpected error: log it and keep the application running
+            log("unexpected_error", to_disk=True, description=traceback.format_exc())
+            print("Unexpected error, details are in the application log.")
 
-    if vypocet:
-        vypocet.ukonci()
+    if computation:
+        computation.shutdown()
 
-    zaznam("konec_aplikace", na_disk=True)
+    log("app_end", to_disk=True)
 
 
 if __name__ == "__main__":

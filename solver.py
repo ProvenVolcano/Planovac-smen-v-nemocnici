@@ -1,36 +1,36 @@
-"""Backtracking. O procesech ani o konzoli nic neví."""
+"""Backtracking. Knows nothing about processes or the console."""
 
 
-def res(model, prefix=(), hloubka=None, kontrola=None):
-    """Postupně vrací všechna přípustná doplnění prefixu do dané hloubky.
+def solve(model, prefix=(), depth=None, on_node=None):
+    """Yields all valid completions of the prefix up to the given depth.
 
-    Prefix musí být sám přípustný (vznikl touto funkcí).
-    kontrola() se volá v každém uzlu; výjimkou může hledání přerušit.
+    The prefix must itself be valid (created by this function).
+    on_node() is called in every node; it can stop the search by raising an exception.
     """
 
-    # Bez zadané hloubky se obsazují všechny sloty.
-    if hloubka is None:
-        cil = len(model.sloty)
+    # Without a given depth all slots are filled.
+    if depth is None:
+        target = len(model.slots)
     else:
-        cil = hloubka
+        target = depth
 
-    rozvrh = list(prefix)
+    schedule = list(prefix)
 
-    def projdi():
-        if kontrola:
-            kontrola()
+    def search():
+        if on_node:
+            on_node()
 
-        if len(rozvrh) == cil:
-            yield tuple(rozvrh)  # kopie, protože rozvrh se dál mění
+        if len(schedule) == target:
+            yield tuple(schedule)  # a copy, because schedule keeps changing
             return
 
-        # Zkusíme všechny skupiny lékařů pro další volný slot.
-        for skupina in model.domeny[len(rozvrh)]:
-            rozvrh.append(skupina)
+        # Try all groups of doctors for the next free slot.
+        for group in model.domains[len(schedule)]:
+            schedule.append(group)
 
-            if all(plati(rozvrh) for plati in model.pravidla):
-                yield from projdi()
+            if all(check(schedule) for check in model.rules):
+                yield from search()
 
-            rozvrh.pop()  # krok zpět
+            schedule.pop()  # step back
 
-    yield from projdi()
+    yield from search()

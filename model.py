@@ -1,547 +1,544 @@
-"""Převod vstupních dat na sloty, domény a pravidla."""
+"""Turns the input data into slots, domains and rules."""
 from datetime import date, timedelta
 from itertools import combinations
 
-# Jak z data poznat, do kterého období směna patří.
-OBDOBI = {
-    "den": lambda d: d,
-    "tyden": lambda d: d.isocalendar()[:2],  # (rok, číslo týdne)
-    "obdobi": lambda d: None,                # všechno je jedno období
+# How to tell from a date which period a shift belongs to.
+PERIODS = {
+    "day": lambda d: d,
+    "week": lambda d: d.isocalendar()[:2],  # (year, week number)
+    "period": lambda d: None,               # everything is one period
 }
 
-DNY = ["po", "ut", "st", "ct", "pa", "so", "ne"]  # pořadí jako date.weekday()
+DAYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]  # same order as date.weekday()
 
 
-def pocty_po_dnech(zadani):
-    """Z čísla nebo slovníku udělá seznam 7 počtů lékařů (po až ne)."""
+def counts_by_weekday(staffing):
+    """Turns a number or a dictionary into a list of 7 doctor counts (mon to sun)."""
 
-    # TODO: kontrola zapornych cisel
-    if isinstance(zadani, int):  # jedno číslo platí pro všechny dny
-        zadani = {"vychozi": zadani}
+    if isinstance(staffing, int):  # one number applies to all days
+        staffing = {"default": staffing}
 
-    povolene_klice = {"vychozi", *DNY}
-    if "vychozi" not in zadani or not set(zadani) <= povolene_klice:
-        raise ValueError(f"Obsazení má mít klíč vychozi a případně dny: {', '.join(DNY)}")
+    allowed_keys = {"default", *DAYS}
+    if "default" not in staffing or not set(staffing) <= allowed_keys:
+        raise ValueError(f"Staffing needs the key default and optionally days: {', '.join(DAYS)}")
 
-    pocty = []
-    for den in DNY:
-        pocet = zadani.get(den, zadani["vychozi"])
-        pocty.append(pocet)
+    counts = []
+    for day in DAYS:
+        count = staffing.get(day, staffing["default"])
+        counts.append(count)
 
-    return pocty
-
-
-def zkontroluj_klice(p, *klice):
-    ocekavane = {"typ", *klice}
-    if set(p) != ocekavane:  # překlep v klíči se nesmí ignorovat
-        raise ValueError(f"Pravidlo {p['typ']} má mít klíče: {sorted(ocekavane)}")
+    return counts
 
 
-def je_vyjimka(den, v):
-    """Je datum např. druhé pondělí nebo poslední neděle v měsíci?"""
+def check_keys(rule, *keys):
+    expected = {"type", *keys}
+    if set(rule) != expected:  # a typo in a key must not be ignored
+        raise ValueError(f"Rule {rule['type']} must have the keys: {sorted(expected)}")
 
-    if DNY[den.weekday()] != v["den"]:
+
+def is_exception(day, exception):
+    """Is the date e.g. the second Monday or the last Sunday of the month?"""
+
+    if DAYS[day.weekday()] != exception["day"]:
         return False
 
-    if v["poradi"] == "posledni":
-        return (den + timedelta(days=7)).month != den.month
+    if exception["nth"] == "last":
+        return (day + timedelta(days=7)).month != day.month
 
-    return (den.day - 1) // 7 + 1 == v["poradi"]  # dny 1-7 jsou první, 8-14 druhé...
-
-
-def vyber_lekare(model, p, *klice):
-    """Zkontroluje klíče pravidla a vrátí ID lékařů, kterých se týká."""
-
-    zkontroluj_klice(p, "lekar", *klice)
-    vyber = p["lekar"]  # jedno ID, seznam ID, nebo "*"
-    if vyber == "*":
-        return model.lekari
-
-    if isinstance(vyber, str):
-        vyber = [vyber]
-
-    if not isinstance(vyber, list) or not vyber:
-        raise ValueError("lekar musí být ID, neprázdný seznam ID, nebo *")
-
-    neznami = []
-    for ident in vyber:
-        if ident not in model.lekari:
-            neznami.append(ident)
-
-    if neznami:
-        raise ValueError(f"Neznámí lékaři: {neznami}")
-
-    return vyber
+    return (day.day - 1) // 7 + 1 == exception["nth"]  # days 1-7 are first, 8-14 second...
 
 
-def zkontroluj_smenu(model, smena):
-    if smena not in model.smeny:
-        raise ValueError(f"Neznámá směna: {smena}")
+def select_doctors(model, rule, *keys):
+    """Checks the keys of a rule and returns the IDs of the doctors it applies to."""
+
+    check_keys(rule, "doctor", *keys)
+    selection = rule["doctor"]  # one ID, a list of IDs, or "*"
+    if selection == "*":
+        return model.doctors
+
+    if isinstance(selection, str):
+        selection = [selection]
+
+    if not isinstance(selection, list) or not selection:
+        raise ValueError("doctor must be an ID, a non-empty list of IDs, or *")
+
+    unknown = []
+    for ident in selection:
+        if ident not in model.doctors:
+            unknown.append(ident)
+
+    if unknown:
+        raise ValueError(f"Unknown doctors: {unknown}")
+
+    return selection
 
 
-def platnost(model, p):
-    """Zpracuje nepovinné 'od', 'do' a 'dny'.
+def check_shift(model, shift):
+    if shift not in model.shifts:
+        raise ValueError(f"Unknown shift: {shift}")
 
-    Vrací pravidlo bez těchto klíčů a pro každý slot True/False, zda tam platí.
+
+def validity(model, rule):
+    """Handles the optional 'from', 'to' and 'days'.
+
+    Returns the rule without these keys and True/False for every slot (is it valid there).
     """
 
-    # Chybějící datum znamená, že z té strany pravidlo omezené není.
-    od = date.fromisoformat(p["od"]) if "od" in p else date.min
-    do = date.fromisoformat(p["do"]) if "do" in p else date.max
+    # A missing date means the rule is not limited on that side.
+    start = date.fromisoformat(rule["from"]) if "from" in rule else date.min
+    end = date.fromisoformat(rule["to"]) if "to" in rule else date.max
 
-    dny = p.get("dny", DNY)
+    days = rule.get("days", DAYS)
 
-    if od > do:
-        raise ValueError("Datum 'od' je později než 'do'.")
+    if start > end:
+        raise ValueError("The date 'from' is later than 'to'.")
 
-    if not dny or not set(dny) <= set(DNY):
-        raise ValueError(f"Dny zadávej jako seznam z: {', '.join(DNY)}")
+    if not days or not set(days) <= set(DAYS):
+        raise ValueError(f"Give days as a list of: {', '.join(DAYS)}")
 
-    zbytek = {}
-    for klic, hodnota in p.items():
-        if klic not in ("od", "do", "dny"):
-            zbytek[klic] = hodnota
+    rest = {}
+    for key, value in rule.items():
+        if key not in ("from", "to", "days"):
+            rest[key] = value
 
-    plati_v = []
-    for den, _ in model.sloty:
-        plati = od <= den <= do and DNY[den.weekday()] in dny
-        plati_v.append(plati)
+    valid_in = []
+    for day, _ in model.slots:
+        valid = start <= day <= end and DAYS[day.weekday()] in days
+        valid_in.append(valid)
 
-    return zbytek, plati_v
-
-
-def volitelna_smena(model, p):
-    """Vrátí pravidlo bez 'smena' a pro každý slot, zda se do pravidla počítá."""
-
-    smena = p.get("smena", "*")  # bez uvedení se počítají všechny směny
-    if smena != "*":
-        zkontroluj_smenu(model, smena)
-
-    zbytek = {}
-    for klic, hodnota in p.items():
-        if klic != "smena":
-            zbytek[klic] = hodnota
-
-    pocita_se = []
-    for _, aktualni_smena in model.sloty:
-        pocita_se.append(smena in ("*", aktualni_smena))
-
-    return zbytek, pocita_se
+    return rest, valid_in
 
 
-def max_sluzeb(model, p):
-    """Lékař má v jednom dni / týdnu / celém období nejvýše 'pocet' služeb."""
+def optional_shift(model, rule):
+    """Returns the rule without 'shift' and for every slot whether it counts."""
 
-    povinne, pocita_se = volitelna_smena(model, p)
-    jmena = vyber_lekare(model, povinne, "pocet", "za")
+    shift = rule.get("shift", "*")  # if not given, all shifts count
+    if shift != "*":
+        check_shift(model, shift)
 
-    klic = []
-    for den, _ in model.sloty:
-        klic.append(OBDOBI[p["za"]](den))
+    rest = {}
+    for key, value in rule.items():
+        if key != "shift":
+            rest[key] = value
 
-    def plati(rozvrh):
-        # Stačí zkontrolovat období, do kterého patří naposledy obsazený slot.
-        posledni = klic[len(rozvrh) - 1]
-        skupiny = []
+    counted = []
+    for _, current_shift in model.slots:
+        counted.append(shift in ("*", current_shift))
 
-        for i, skupina in enumerate(rozvrh):
-            if klic[i] == posledni and pocita_se[i]:
-                skupiny.append(skupina)
+    return rest, counted
 
-        for lekar in jmena:
-            odslouzeno = sum(lekar in skupina for skupina in skupiny)
-            if odslouzeno > p["pocet"]:
+
+def max_shifts(model, rule):
+    """A doctor has at most 'count' shifts per day / week / whole period."""
+
+    required, counted = optional_shift(model, rule)
+    names = select_doctors(model, required, "count", "per")
+
+    period_of = []
+    for day, _ in model.slots:
+        period_of.append(PERIODS[rule["per"]](day))
+
+    def check(schedule):
+        # It is enough to check the period of the most recently filled slot.
+        last = period_of[len(schedule) - 1]
+        groups = []
+
+        for i, group in enumerate(schedule):
+            if period_of[i] == last and counted[i]:
+                groups.append(group)
+
+        for doctor in names:
+            worked = sum(doctor in group for group in groups)
+            if worked > rule["count"]:
                 return False
 
         return True
 
-    return plati
+    return check
 
 
-def min_sluzeb(model, p):
-    """Lékař má za týden / celé období alespoň 'pocet' služeb."""
+def min_shifts(model, rule):
+    """A doctor has at least 'count' shifts per week / whole period."""
 
-    povinne, pocita_se = volitelna_smena(model, p)
-    jmena = vyber_lekare(model, povinne, "pocet", "za")
+    required, counted = optional_shift(model, rule)
+    names = select_doctors(model, required, "count", "per")
 
-    klic = []
-    for den, _ in model.sloty:
-        klic.append(OBDOBI[p["za"]](den))
+    period_of = []
+    for day, _ in model.slots:
+        period_of.append(PERIODS[rule["per"]](day))
 
-    def plati(rozvrh):
-        posledni = len(rozvrh) - 1
-        skupiny = []
+    def check(schedule):
+        last = len(schedule) - 1
+        groups = []
 
-        for i, skupina in enumerate(rozvrh):
-            if klic[i] == klic[posledni] and pocita_se[i]:
-                skupiny.append(skupina)
+        for i, group in enumerate(schedule):
+            if period_of[i] == period_of[last] and counted[i]:
+                groups.append(group)
 
-        # Kolik započitatelných slotů v tomto období ještě není obsazeno.
-        zbyva = 0
-        for i in range(posledni + 1, len(klic)):
-            if klic[i] == klic[posledni] and pocita_se[i]:
-                zbyva += 1
+        # How many countable slots of this period are still empty.
+        remaining = 0
+        for i in range(last + 1, len(period_of)):
+            if period_of[i] == period_of[last] and counted[i]:
+                remaining += 1
 
-        # Zamítnout, jen když minimum nesplní ani všechny zbývající sloty.
-        for lekar in jmena:
-            odslouzeno = sum(lekar in skupina for skupina in skupiny)
-            if odslouzeno + zbyva < p["pocet"]:
+        # Reject only when even all remaining slots cannot reach the minimum.
+        for doctor in names:
+            worked = sum(doctor in group for group in groups)
+            if worked + remaining < rule["count"]:
                 return False
 
         return True
 
-    return plati
+    return check
 
 
-def nedostupnost(model, p):
-    """Lékař nesmí sloužit v uvedené dny týdne, kromě výjimek v 'krome'."""
+def unavailability(model, rule):
+    """A doctor must not work on the given weekdays, apart from those in 'except'."""
 
-    povinne = {}  # krome je nepovinné
-    for klic, hodnota in p.items():
-        if klic != "krome":
-            povinne[klic] = hodnota
+    required = {}  # except is optional
+    for key, value in rule.items():
+        if key != "except":
+            required[key] = value
 
-    jmena = vyber_lekare(model, povinne, "dny")
+    names = select_doctors(model, required, "days")
 
-    krome = p.get("krome", [])
-    for v in krome:
-        if (set(v) != {"den", "poradi"} or v["den"] not in p["dny"]
-                or v["poradi"] not in (1, 2, 3, 4, 5, "posledni")):
+    exceptions = rule.get("except", [])
+    for e in exceptions:
+        if (set(e) != {"day", "nth"} or e["day"] not in rule["days"]
+                or e["nth"] not in (1, 2, 3, 4, 5, "last")):
 
-            raise ValueError(f"Špatná výjimka: {v} (den musí být v 'dny', poradi 1 až 5 nebo posledni)")
+            raise ValueError(f"Bad exception: {e} (day must be in 'days', nth is 1 to 5 or last)")
 
-    if not set(p["dny"]) <= set(DNY):
-        raise ValueError(f"Dny zadávej jako: {', '.join(DNY)}")
+    if not set(rule["days"]) <= set(DAYS):
+        raise ValueError(f"Give days as: {', '.join(DAYS)}")
 
-    # Pro každý slot předem: je to den, kdy lékař nemůže?
-    zakazano = []
-    for den, _ in model.sloty:
-        je_zakazany_den = DNY[den.weekday()] in p["dny"]
-        ma_vyjimku = any(je_vyjimka(den, vyjimka) for vyjimka in krome)
-        zakazano.append(je_zakazany_den and not ma_vyjimku)
+    # For every slot in advance: is it a day the doctor cannot work?
+    forbidden = []
+    for day, _ in model.slots:
+        is_forbidden_day = DAYS[day.weekday()] in rule["days"]
+        has_exception = any(is_exception(day, e) for e in exceptions)
+        forbidden.append(is_forbidden_day and not has_exception)
 
-    def plati(rozvrh):
-        # Starší sloty už prošly, stačí zkontrolovat poslední.
-        if not zakazano[len(rozvrh) - 1]:
+    def check(schedule):
+        # Older slots have already passed, checking the last one is enough.
+        if not forbidden[len(schedule) - 1]:
             return True
-        return not any(j in rozvrh[-1] for j in jmena)
+        return not any(j in schedule[-1] for j in names)
 
-    return plati
-
-
-def nepritomnost(model, p):
-    """Lékař chybí od data 'od' po dobu 'dni' kalendářních dní."""
-
-    jmena = vyber_lekare(model, p, "od", "dni")
-
-    if not isinstance(p["dni"], int) or p["dni"] < 1:
-        raise ValueError("Počet dní musí být celé kladné číslo.")
-
-    od = date.fromisoformat(p["od"])
-    do = od + timedelta(days=p["dni"])  # první den, kdy už zase může
-
-    zakazano = []
-    for den, _ in model.sloty:
-        zakazano.append(od <= den < do)
-
-    def plati(rozvrh):
-        if not zakazano[len(rozvrh) - 1]:
-            return True
-
-        return not any(j in rozvrh[-1] for j in jmena)
-
-    return plati
+    return check
 
 
-def jen_smena(model, p):
-    """Lékař smí sloužit jen uvedenou směnu (v době platnosti pravidla)."""
+def absence(model, rule):
+    """A doctor is away from the date 'from' for 'length' calendar days."""
 
-    povinne, plati_v = platnost(model, p)
-    jmena = vyber_lekare(model, povinne, "smena")
-    zkontroluj_smenu(model, p["smena"])
+    names = select_doctors(model, rule, "from", "length")
 
-    zakazano = []
-    for plati, (_, aktualni_smena) in zip(plati_v, model.sloty):
-        zakazano.append(plati and aktualni_smena != p["smena"])
+    if not isinstance(rule["length"], int) or rule["length"] < 1:
+        raise ValueError("The length must be a positive whole number.")
 
-    def plati(rozvrh):
-        if not zakazano[len(rozvrh) - 1]:
+    start = date.fromisoformat(rule["from"])
+    end = start + timedelta(days=rule["length"])  # first day the doctor is back
+
+    forbidden = []
+    for day, _ in model.slots:
+        forbidden.append(start <= day < end)
+
+    def check(schedule):
+        if not forbidden[len(schedule) - 1]:
             return True
 
-        return not any(j in rozvrh[-1] for j in jmena)
+        return not any(j in schedule[-1] for j in names)
 
-    return plati
+    return check
 
 
-def zakaz_po(model, p):
-    """Po směně 'prvni' nesmí lékař následující den na směnu 'druha'."""
+def only_shift(model, rule):
+    """A doctor may work only the given shift (while the rule is valid)."""
 
-    jmena = vyber_lekare(model, p, "prvni", "druha")
-    zkontroluj_smenu(model, p["prvni"])
-    zkontroluj_smenu(model, p["druha"])
+    required, valid_in = validity(model, rule)
+    names = select_doctors(model, required, "shift")
+    check_shift(model, rule["shift"])
 
-    poradi = {}
-    for i, slot in enumerate(model.sloty):
-        poradi[slot] = i
+    forbidden = []
+    for valid, (_, current_shift) in zip(valid_in, model.slots):
+        forbidden.append(valid and current_shift != rule["shift"])
 
-    # Ke každému slotu index včerejší směny, se kterou koliduje (nebo None).
-    vcera = []
-    for den, smena in model.sloty:
-        if smena == p["druha"]:
-            vcerejsi_slot = (den - timedelta(days=1), p["prvni"])
-            vcera.append(poradi.get(vcerejsi_slot))
+    def check(schedule):
+        if not forbidden[len(schedule) - 1]:
+            return True
+
+        return not any(j in schedule[-1] for j in names)
+
+    return check
+
+
+def forbid_after(model, rule):
+    """After the shift 'first', no shift 'second' on the following day."""
+
+    names = select_doctors(model, rule, "first", "second")
+    check_shift(model, rule["first"])
+    check_shift(model, rule["second"])
+
+    position = {}
+    for i, slot in enumerate(model.slots):
+        position[slot] = i
+
+    # For every slot the index of yesterday's conflicting shift (or None).
+    yesterday = []
+    for day, shift in model.slots:
+        if shift == rule["second"]:
+            previous_slot = (day - timedelta(days=1), rule["first"])
+            yesterday.append(position.get(previous_slot))
         else:
-            vcera.append(None)
+            yesterday.append(None)
 
-    def plati(rozvrh):
-        i = vcera[len(rozvrh) - 1]
+    def check(schedule):
+        i = yesterday[len(schedule) - 1]
         if i is None:
             return True
 
-        return not any(j in rozvrh[-1] and j in rozvrh[i] for j in jmena)
+        return not any(j in schedule[-1] and j in schedule[i] for j in names)
 
-    return plati
+    return check
 
 
-def max_dnu_v_rade(model, p):
-    """Lékař slouží nejvýše 'pocet' dní za sebou na směně 'smena' ('*' = jakékoli)."""
+def max_consecutive_days(model, rule):
+    """A doctor works at most 'count' days in a row on shift 'shift' ('*' = any)."""
 
-    jmena = vyber_lekare(model, p, "smena", "pocet")
+    names = select_doctors(model, rule, "shift", "count")
 
-    if p["smena"] != "*":
-        zkontroluj_smenu(model, p["smena"])
+    if rule["shift"] != "*":
+        check_shift(model, rule["shift"])
 
-    if not isinstance(p["pocet"], int) or p["pocet"] < 0:
-        raise ValueError("Počet musí být celé nezáporné číslo.")
+    if not isinstance(rule["count"], int) or rule["count"] < 0:
+        raise ValueError("The count must be a non-negative whole number.")
 
-    tyka_se = []
-    for _, smena in model.sloty:
-        tyka_se.append(p["smena"] in ("*", smena))
+    applies = []
+    for _, shift in model.slots:
+        applies.append(rule["shift"] in ("*", shift))
 
-    def plati(rozvrh):
-        posledni = len(rozvrh) - 1
+    def check(schedule):
+        last = len(schedule) - 1
 
-        if not tyka_se[posledni]:
+        if not applies[last]:
             return True
 
-        for j in jmena:
-            if j not in rozvrh[posledni]:
-                continue  # jeho řada se tímto slotem nezměnila
+        for j in names:
+            if j not in schedule[last]:
+                continue  # this slot did not change the doctor's streak
 
-            odslouzene = set()
-            for i, skupina in enumerate(rozvrh):
-                if tyka_se[i] and j in skupina:
-                    odslouzene.add(model.sloty[i][0])
+            worked_days = set()
+            for i, group in enumerate(schedule):
+                if applies[i] and j in group:
+                    worked_days.add(model.slots[i][0])
 
-            den, v_rade = model.sloty[posledni][0], 0
-            while den in odslouzene:  # počítáme dny pozpátku bez mezery
-                v_rade += 1
-                den -= timedelta(days=1)
+            day, streak = model.slots[last][0], 0
+            while day in worked_days:  # count days backwards without a gap
+                streak += 1
+                day -= timedelta(days=1)
 
-            if v_rade > p["pocet"]:
+            if streak > rule["count"]:
                 return False
 
         return True
 
-    return plati
+    return check
 
 
-def min_atestace(model, p):
-    """Na směně musí být alespoň 'pocet' lékařů s danou atestací."""
+def min_certified(model, rule):
+    """A shift needs at least 'count' doctors with the given certification."""
 
-    zkontroluj_klice(p, "atestace", "smena", "pocet")
-    if p["smena"] != "*":
-        zkontroluj_smenu(model, p["smena"])
+    check_keys(rule, "certification", "shift", "count")
+    if rule["shift"] != "*":
+        check_shift(model, rule["shift"])
 
-    drzitele = model.atestace.get(p["atestace"], [])
-    if not drzitele:  # nejspíš překlep v názvu atestace
-        raise ValueError(f"Atestaci {p['atestace']} nemá žádný lékař.")
+    holders = model.certifications.get(rule["certification"], [])
+    if not holders:  # most likely a typo in the certification name
+        raise ValueError(f"No doctor has the certification {rule['certification']}.")
 
-    tyka_se = []
-    for _, smena in model.sloty:
-        tyka_se.append(p["smena"] in ("*", smena))
+    applies = []
+    for _, shift in model.slots:
+        applies.append(rule["shift"] in ("*", shift))
 
-    def plati(rozvrh):
-        if not tyka_se[len(rozvrh) - 1]:
+    def check(schedule):
+        if not applies[len(schedule) - 1]:
             return True
 
-        pocet_drzitelu = 0
-        for lekar in rozvrh[-1]:
-            if lekar in drzitele:
-                pocet_drzitelu += 1
+        holder_count = 0
+        for doctor in schedule[-1]:
+            if doctor in holders:
+                holder_count += 1
 
-        return pocet_drzitelu >= p["pocet"]
+        return holder_count >= rule["count"]
 
-    return plati
+    return check
 
 
-def spolu(model, p):
-    """Režim 'jen': lékař slouží jen s někým ze seznamu 's'. Režim 'ne': s nikým z něj."""
+def together(model, rule):
+    """Mode 'with': works only with someone from 'others'. Mode 'without': with none of them."""
 
-    povinne, plati_v = platnost(model, p)
-    jmena = vyber_lekare(model, povinne, "rezim", "s")
-    ostatni = p["s"]
+    required, valid_in = validity(model, rule)
+    names = select_doctors(model, required, "mode", "others")
+    others = rule["others"]
 
-    if p["rezim"] not in ("jen", "ne"):
-        raise ValueError("Režim musí být 'jen' nebo 'ne'.")
+    if rule["mode"] not in ("with", "without"):
+        raise ValueError("The mode must be 'with' or 'without'.")
 
-    if not ostatni or not set(ostatni) <= set(model.lekari):
-        raise ValueError(f"Špatný seznam lékařů: {ostatni}")
+    if not others or not set(others) <= set(model.doctors):
+        raise ValueError(f"Bad list of doctors: {others}")
 
-    if any(set(ostatni) == {j} for j in jmena):
-        raise ValueError("Lékař nemůže mít pravidlo spolu jen sám se sebou.")
+    if any(set(others) == {j} for j in names):
+        raise ValueError("A doctor cannot have the rule together only with themselves.")
 
-    def plati(rozvrh):
-        if not plati_v[len(rozvrh) - 1]:
+    def check(schedule):
+        if not valid_in[len(schedule) - 1]:
             return True
 
-        skupina = rozvrh[-1]
-        for lekar in jmena:
-            if lekar in skupina:
-                potkal = False
+        group = schedule[-1]
+        for doctor in names:
+            if doctor in group:
+                met = False
 
-                for jiny_lekar in ostatni:
+                for other in others:
 
-                    if jiny_lekar != lekar and jiny_lekar in skupina:
-                        potkal = True
+                    if other != doctor and other in group:
+                        met = True
                         break
 
-                if potkal != (p["rezim"] == "jen"):
+                if met != (rule["mode"] == "with"):
                     return False
 
         return True
 
-    return plati
+    return check
 
 
-# Nové pravidlo = nová funkce a jeden řádek zde.
-PRAVIDLA = {
-    "max_sluzeb": max_sluzeb,
-    "min_sluzeb": min_sluzeb,
-    "nedostupnost": nedostupnost,
-    "nepritomnost": nepritomnost,
-    "jen_smena": jen_smena,
-    "zakaz_po": zakaz_po,
-    "max_dnu_v_rade": max_dnu_v_rade,
-    "min_atestace": min_atestace,
-    "spolu": spolu,
+# New rule = new function and one line here.
+RULES = {
+    "max_shifts": max_shifts,
+    "min_shifts": min_shifts,
+    "unavailability": unavailability,
+    "absence": absence,
+    "only_shift": only_shift,
+    "forbid_after": forbid_after,
+    "max_consecutive_days": max_consecutive_days,
+    "min_certified": min_certified,
+    "together": together,
 }
 
 
 class Model:
     def __init__(self, data):
-        # Uvnitř programu se lékař pozná jen podle ID; jméno slouží k výpisu.
-        self.lekari, self.jmena = [], {}
+        # Inside the program a doctor is known only by ID; the name is for output.
+        self.doctors, self.names = [], {}
 
-        for lekar in data["lekari"]:
-            if isinstance(lekar, str):  # jen text = ID i jméno zároveň
-                lekar = {"id": lekar, "jmeno": lekar}
+        for doctor in data["doctors"]:
+            if isinstance(doctor, str):  # plain text = both ID and name
+                doctor = {"id": doctor, "name": doctor}
 
-            if set(lekar) != {"id", "jmeno"}:
-                raise ValueError(f"Lékař má mít klíče id a jmeno: {lekar}")
+            if set(doctor) != {"id", "name"}:
+                raise ValueError(f"A doctor must have the keys id and name: {doctor}")
 
-            ident = lekar["id"]
+            ident = doctor["id"]
             if not isinstance(ident, str) or ident == "*":
-                raise ValueError(f"ID musí být text a nesmí to být *: {ident}")
+                raise ValueError(f"An ID must be text and must not be *: {ident}")
 
-            if ident in self.jmena:
-                raise ValueError(f"ID se opakuje: {ident}")
+            if ident in self.names:
+                raise ValueError(f"Duplicate ID: {ident}")
 
-            self.lekari.append(ident)
-            self.jmena[ident] = lekar["jmeno"]
+            self.doctors.append(ident)
+            self.names[ident] = doctor["name"]
 
-        self.atestace = {}  # název atestace -> ID lékařů, kteří ji mají
-        for a in data.get("atestace", []):
-            if set(a) != {"nazev", "lekari"}:
-                raise ValueError("Atestace má mít klíče: nazev, lekari")
+        self.certifications = {}  # certification name -> IDs of its holders
+        for c in data.get("certifications", []):
+            if set(c) != {"name", "doctors"}:
+                raise ValueError("A certification must have the keys: name, doctors")
 
-            if a["nazev"] in self.atestace:
-                raise ValueError(f"Atestace je uvedena dvakrát: {a['nazev']}")
+            if c["name"] in self.certifications:
+                raise ValueError(f"Certification listed twice: {c['name']}")
 
-            neznami = set(a["lekari"]) - set(self.lekari)
-            if neznami:
-                raise ValueError(f"Neznámí lékaři v atestaci: {sorted(neznami)}")
+            unknown = set(c["doctors"]) - set(self.doctors)
+            if unknown:
+                raise ValueError(f"Unknown doctors in certification: {sorted(unknown)}")
 
-            self.atestace[a["nazev"]] = a["lekari"]
+            self.certifications[c["name"]] = c["doctors"]
 
-        self.smeny = data["smeny"]
-        start = date.fromisoformat(data["obdobi"]["od"])
+        self.shifts = data["shifts"]
+        start = date.fromisoformat(data["period"]["from"])
 
-        # Slot = jedna směna jednoho dne, v časovém pořadí.
-        self.sloty = []
-        for i in range(data["obdobi"]["dny"]):
-            datum = start + timedelta(days=i)
+        # Slot = one shift of one day, in time order.
+        self.slots = []
+        for i in range(data["period"]["length"]):
+            day = start + timedelta(days=i)
 
-            for smena in self.smeny:
-                self.sloty.append((datum, smena))
+            for shift in self.shifts:
+                self.slots.append((day, shift))
 
-        # Doména slotu = všechny skupiny (n-tice jmen) požadované velikosti.
-        self.preference = {}  # ID lékaře -> směna, kterou má raději
-        for x in data.get("preference", []):
-            zaznam = {"typ": "preference", **x}  # kvůli stejné kontrole jako u pravidel
-            jmena = vyber_lekare(self, zaznam, "smena")
-            zkontroluj_smenu(self, x["smena"])
+        self.preferences = {}  # doctor ID -> preferred shift
+        for p in data.get("preferences", []):
+            entry = {"type": "preference", **p}  # to reuse the same check as for rules
+            names = select_doctors(self, entry, "shift")
+            check_shift(self, p["shift"])
 
-            for ident in jmena:
-                if ident in self.preference:
-                    raise ValueError(f"Lékař má dvě preference: {ident}")
+            for ident in names:
+                if ident in self.preferences:
+                    raise ValueError(f"A doctor has two preferences: {ident}")
 
-                self.preference[ident] = x["smena"]
+                self.preferences[ident] = p["shift"]
 
-        pocty = {}
-        for smena in self.smeny:
-            pocty[smena] = pocty_po_dnech(data["obsazeni"][smena])
+        counts = {}
+        for shift in self.shifts:
+            counts[shift] = counts_by_weekday(data["staffing"][shift])
 
-        # Skupiny s lepšími body se zkoušejí jako první (hlavně kvůli LIMIT).
-        self.domeny = []
+        # Domain of a slot = all groups (tuples of IDs) of the required size.
+        self.domains = []
 
-        for den, smena in self.sloty:
-            # Zjistíme, kolik lékařů potřebujeme
-            pocet = pocty[smena][den.weekday()]
+        for day, shift in self.slots:
+            # Find out how many doctors we need
+            count = counts[shift][day.weekday()]
 
-            # Vytvoříme všechny možné skupiny lékařů
-            kombinace_lekari = combinations(self.lekari, pocet)
+            # Create all possible groups of doctors
+            doctor_groups = combinations(self.doctors, count)
 
-            # Seřadíme skupiny podle získaných bodů
-            serazene_skupiny = sorted(
-                kombinace_lekari,
-                key=lambda skupina: self.body(smena, skupina),
+            # Groups with more points are tried first (mainly because of LIMIT)
+            sorted_groups = sorted(
+                doctor_groups,
+                key=lambda group: self.points(shift, group),
                 reverse=True
             )
 
-            # Uložíme výsledné skupiny
-            self.domeny.append(serazene_skupiny)
+            self.domains.append(sorted_groups)
 
-        self.pravidla = []
-        for p in data["pravidla"]:
-            if p["typ"] not in PRAVIDLA:
-                # Neznámé pravidlo se nesmí potichu ignorovat.
-                raise ValueError(f"Neznámý typ pravidla: {p['typ']}")
+        self.rules = []
+        for rule in data["rules"]:
+            if rule["type"] not in RULES:
+                # An unknown rule must not be silently ignored.
+                raise ValueError(f"Unknown rule type: {rule['type']}")
 
-            self.pravidla.append(PRAVIDLA[p["typ"]](self, p))
+            self.rules.append(RULES[rule["type"]](self, rule))
 
-    def body(self, smena, skupina):
-        """+1 za lékaře na oblíbené směně, -1 na té druhé, 0 bez preference."""
-        vysledek = 0
+    def points(self, shift, group):
+        """+1 for a doctor on the preferred shift, -1 on the other one, 0 without preference."""
+        result = 0
 
-        for i in skupina:
-            if i in self.preference:
-                if self.preference[i] == smena:
-                    vysledek += 1
+        for i in group:
+            if i in self.preferences:
+                if self.preferences[i] == shift:
+                    result += 1
                 else:
-                    vysledek -= 1
+                    result -= 1
 
-        return vysledek
+        return result
 
-    def skore(self, rozvrh):
-        vysledek = 0
+    def score(self, schedule):
+        result = 0
 
-        for (_, smena), skupina in zip(self.sloty, rozvrh):
-            vysledek += self.body(smena, skupina)
+        for (_, shift), group in zip(self.slots, schedule):
+            result += self.points(shift, group)
 
-        return vysledek
+        return result
 
-    def popis(self, ident):
-        """Text pro člověka: jméno, a když se liší od ID, tak i ID."""
-        jmeno = self.jmena[ident]
-        return jmeno if jmeno == ident else f"{jmeno} [{ident}]"
+    def label(self, ident):
+        """Text for people: the name, plus the ID if they differ."""
+        name = self.names[ident]
+        return name if name == ident else f"{name} [{ident}]"
