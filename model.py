@@ -13,7 +13,13 @@ DAYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]  # same order as date.w
 
 
 def counts_by_weekday(staffing):
-    """Turns a number or a dictionary into a list of 7 doctor counts (mon to sun)."""
+    """
+    Turns a staffing setting into a count for each weekday.
+
+    :param staffing: A number, or a dictionary with the key default and optional weekday
+        keys.
+    :return: List of 7 doctor counts, Monday to Sunday.
+    """
 
     if isinstance(staffing, int):  # one number applies to all days
         staffing = {"default": staffing}
@@ -31,13 +37,26 @@ def counts_by_weekday(staffing):
 
 
 def check_keys(rule, *keys):
+    """
+    Checks that a rule has exactly the expected keys.
+
+    :param rule: Rule dictionary from the input file.
+    :param keys: Names of the keys expected besides type.
+    """
+
     expected = {"type", *keys}
     if set(rule) != expected:  # a typo in a key must not be ignored
         raise ValueError(f"Rule {rule['type']} must have the keys: {sorted(expected)}")
 
 
 def is_exception(day, exception):
-    """Is the date e.g. the second Monday or the last Sunday of the month?"""
+    """
+    Tells whether a date is e.g. the second Monday or the last Sunday of its month.
+
+    :param day: Date to examine.
+    :param exception: Dictionary with the keys day and nth.
+    :return: True if the date matches the exception, otherwise False.
+    """
 
     if DAYS[day.weekday()] != exception["day"]:
         return False
@@ -49,7 +68,14 @@ def is_exception(day, exception):
 
 
 def select_doctors(model, rule, *keys):
-    """Checks the keys of a rule and returns the IDs of the doctors it applies to."""
+    """
+    Checks the keys of a rule and finds the doctors it applies to.
+
+    :param model: The Model being built.
+    :param rule: Rule dictionary from the input file.
+    :param keys: Names of the keys expected besides type and doctor.
+    :return: List of doctor IDs.
+    """
 
     check_keys(rule, "doctor", *keys)
     selection = rule["doctor"]  # one ID, a list of IDs, or "*"
@@ -74,14 +100,25 @@ def select_doctors(model, rule, *keys):
 
 
 def check_shift(model, shift):
+    """
+    Checks that a shift name exists.
+
+    :param model: The Model being built.
+    :param shift: Shift name to check.
+    """
+
     if shift not in model.shifts:
         raise ValueError(f"Unknown shift: {shift}")
 
 
 def validity(model, rule):
-    """Handles the optional 'from', 'to' and 'days'.
+    """
+    Handles the optional keys from, to and days of a rule.
 
-    Returns the rule without these keys and True/False for every slot (is it valid there).
+    :param model: The Model being built.
+    :param rule: Rule dictionary from the input file.
+    :return: Tuple (rule without these keys, list with True or False for every slot
+        saying whether the rule is valid there).
     """
 
     # A missing date means the rule is not limited on that side.
@@ -110,7 +147,14 @@ def validity(model, rule):
 
 
 def optional_shift(model, rule):
-    """Returns the rule without 'shift' and for every slot whether it counts."""
+    """
+    Handles the optional key shift of a rule.
+
+    :param model: The Model being built.
+    :param rule: Rule dictionary from the input file.
+    :return: Tuple (rule without shift, list with True or False for every slot saying
+        whether it counts).
+    """
 
     shift = rule.get("shift", "*")  # if not given, all shifts count
     if shift != "*":
@@ -129,7 +173,13 @@ def optional_shift(model, rule):
 
 
 def max_shifts(model, rule):
-    """A doctor has at most 'count' shifts per day / week / whole period."""
+    """
+    Builds the rule: at most count shifts per day, week or whole period.
+
+    :param model: The Model being built.
+    :param rule: Rule dictionary from the input file.
+    :return: A function check(schedule) that tells whether the rule still holds.
+    """
 
     required, counted = optional_shift(model, rule)
     names = select_doctors(model, required, "count", "per")
@@ -139,6 +189,13 @@ def max_shifts(model, rule):
         period_of.append(PERIODS[rule["per"]](day))
 
     def check(schedule):
+        """
+        Checks the rule after the last slot has been filled.
+
+        :param schedule: Partial schedule, one tuple of doctor IDs per filled slot.
+        :return: True if the last filled slot does not break the rule, otherwise False.
+        """
+
         # It is enough to check the period of the most recently filled slot.
         last = period_of[len(schedule) - 1]
         groups = []
@@ -158,7 +215,13 @@ def max_shifts(model, rule):
 
 
 def min_shifts(model, rule):
-    """A doctor has at least 'count' shifts per week / whole period."""
+    """
+    Builds the rule: at least count shifts per week or whole period.
+
+    :param model: The Model being built.
+    :param rule: Rule dictionary from the input file.
+    :return: A function check(schedule) that tells whether the rule still holds.
+    """
 
     required, counted = optional_shift(model, rule)
     names = select_doctors(model, required, "count", "per")
@@ -168,6 +231,13 @@ def min_shifts(model, rule):
         period_of.append(PERIODS[rule["per"]](day))
 
     def check(schedule):
+        """
+        Checks the rule after the last slot has been filled.
+
+        :param schedule: Partial schedule, one tuple of doctor IDs per filled slot.
+        :return: False if the minimum can no longer be reached, otherwise True.
+        """
+
         last = len(schedule) - 1
         groups = []
 
@@ -193,7 +263,13 @@ def min_shifts(model, rule):
 
 
 def unavailability(model, rule):
-    """A doctor must not work on the given weekdays, apart from those in 'except'."""
+    """
+    Builds the rule: no work on the given weekdays, apart from the exceptions.
+
+    :param model: The Model being built.
+    :param rule: Rule dictionary from the input file.
+    :return: A function check(schedule) that tells whether the rule still holds.
+    """
 
     required = {}  # except is optional
     for key, value in rule.items():
@@ -220,6 +296,13 @@ def unavailability(model, rule):
         forbidden.append(is_forbidden_day and not has_exception)
 
     def check(schedule):
+        """
+        Checks the rule after the last slot has been filled.
+
+        :param schedule: Partial schedule, one tuple of doctor IDs per filled slot.
+        :return: True if the last filled slot does not break the rule, otherwise False.
+        """
+
         # Older slots have already passed, checking the last one is enough.
         if not forbidden[len(schedule) - 1]:
             return True
@@ -229,7 +312,13 @@ def unavailability(model, rule):
 
 
 def absence(model, rule):
-    """A doctor is away from the date 'from' for 'length' calendar days."""
+    """
+    Builds the rule: away from a date for a number of calendar days.
+
+    :param model: The Model being built.
+    :param rule: Rule dictionary from the input file.
+    :return: A function check(schedule) that tells whether the rule still holds.
+    """
 
     names = select_doctors(model, rule, "from", "length")
 
@@ -244,6 +333,13 @@ def absence(model, rule):
         forbidden.append(start <= day < end)
 
     def check(schedule):
+        """
+        Checks the rule after the last slot has been filled.
+
+        :param schedule: Partial schedule, one tuple of doctor IDs per filled slot.
+        :return: True if the last filled slot does not break the rule, otherwise False.
+        """
+
         if not forbidden[len(schedule) - 1]:
             return True
 
@@ -253,7 +349,13 @@ def absence(model, rule):
 
 
 def only_shift(model, rule):
-    """A doctor may work only the given shift (while the rule is valid)."""
+    """
+    Builds the rule: only the given shift may be worked while the rule is valid.
+
+    :param model: The Model being built.
+    :param rule: Rule dictionary from the input file.
+    :return: A function check(schedule) that tells whether the rule still holds.
+    """
 
     required, valid_in = validity(model, rule)
     names = select_doctors(model, required, "shift")
@@ -264,6 +366,13 @@ def only_shift(model, rule):
         forbidden.append(valid and current_shift != rule["shift"])
 
     def check(schedule):
+        """
+        Checks the rule after the last slot has been filled.
+
+        :param schedule: Partial schedule, one tuple of doctor IDs per filled slot.
+        :return: True if the last filled slot does not break the rule, otherwise False.
+        """
+
         if not forbidden[len(schedule) - 1]:
             return True
 
@@ -273,7 +382,13 @@ def only_shift(model, rule):
 
 
 def forbid_after(model, rule):
-    """After the shift 'first', no shift 'second' on the following day."""
+    """
+    Builds the rule: after the shift first, no shift second on the next day.
+
+    :param model: The Model being built.
+    :param rule: Rule dictionary from the input file.
+    :return: A function check(schedule) that tells whether the rule still holds.
+    """
 
     names = select_doctors(model, rule, "first", "second")
     check_shift(model, rule["first"])
@@ -293,6 +408,13 @@ def forbid_after(model, rule):
             yesterday.append(None)
 
     def check(schedule):
+        """
+        Checks the rule after the last slot has been filled.
+
+        :param schedule: Partial schedule, one tuple of doctor IDs per filled slot.
+        :return: True if the last filled slot does not break the rule, otherwise False.
+        """
+
         i = yesterday[len(schedule) - 1]
         if i is None:
             return True
@@ -303,7 +425,13 @@ def forbid_after(model, rule):
 
 
 def max_consecutive_days(model, rule):
-    """A doctor works at most 'count' days in a row on shift 'shift' ('*' = any)."""
+    """
+    Builds the rule: at most count days in a row on the given shift.
+
+    :param model: The Model being built.
+    :param rule: Rule dictionary from the input file.
+    :return: A function check(schedule) that tells whether the rule still holds.
+    """
 
     names = select_doctors(model, rule, "shift", "count")
 
@@ -318,6 +446,13 @@ def max_consecutive_days(model, rule):
         applies.append(rule["shift"] in ("*", shift))
 
     def check(schedule):
+        """
+        Checks the rule after the last slot has been filled.
+
+        :param schedule: Partial schedule, one tuple of doctor IDs per filled slot.
+        :return: True if the last filled slot does not break the rule, otherwise False.
+        """
+
         last = len(schedule) - 1
 
         if not applies[last]:
@@ -346,7 +481,13 @@ def max_consecutive_days(model, rule):
 
 
 def min_certified(model, rule):
-    """A shift needs at least 'count' doctors with the given certification."""
+    """
+    Builds the rule: at least count certified doctors on a shift.
+
+    :param model: The Model being built.
+    :param rule: Rule dictionary from the input file.
+    :return: A function check(schedule) that tells whether the rule still holds.
+    """
 
     check_keys(rule, "certification", "shift", "count")
     if rule["shift"] != "*":
@@ -361,6 +502,13 @@ def min_certified(model, rule):
         applies.append(rule["shift"] in ("*", shift))
 
     def check(schedule):
+        """
+        Checks the rule after the last slot has been filled.
+
+        :param schedule: Partial schedule, one tuple of doctor IDs per filled slot.
+        :return: True if the last filled slot does not break the rule, otherwise False.
+        """
+
         if not applies[len(schedule) - 1]:
             return True
 
@@ -375,7 +523,13 @@ def min_certified(model, rule):
 
 
 def together(model, rule):
-    """Mode 'with': works only with someone from 'others'. Mode 'without': with none of them."""
+    """
+    Builds the rule: work only with, or never with, the listed doctors.
+
+    :param model: The Model being built.
+    :param rule: Rule dictionary from the input file.
+    :return: A function check(schedule) that tells whether the rule still holds.
+    """
 
     required, valid_in = validity(model, rule)
     names = select_doctors(model, required, "mode", "others")
@@ -391,6 +545,13 @@ def together(model, rule):
         raise ValueError("A doctor cannot have the rule together only with themselves.")
 
     def check(schedule):
+        """
+        Checks the rule after the last slot has been filled.
+
+        :param schedule: Partial schedule, one tuple of doctor IDs per filled slot.
+        :return: True if the last filled slot does not break the rule, otherwise False.
+        """
+
         if not valid_in[len(schedule) - 1]:
             return True
 
@@ -429,6 +590,12 @@ RULES = {
 
 class Model:
     def __init__(self, data):
+        """
+        Builds slots, domains, preferences and rules from the input data.
+
+        :param data: Dictionary loaded from the input file.
+        """
+
         # Inside the program a doctor is known only by ID; the name is for output.
         self.doctors, self.names = [], {}
 
@@ -518,7 +685,14 @@ class Model:
             self.rules.append(RULES[rule["type"]](self, rule))
 
     def points(self, shift, group):
-        """+1 for a doctor on the preferred shift, -1 on the other one, 0 without preference."""
+        """
+        Rates a group on one shift: +1 for a preferred shift, -1 for the other one.
+
+        :param shift: Shift name.
+        :param group: Tuple of doctor IDs.
+        :return: Number of points of the group.
+        """
+
         result = 0
 
         for i in group:
@@ -531,6 +705,13 @@ class Model:
         return result
 
     def score(self, schedule):
+        """
+        Rates a whole schedule according to the preferences.
+
+        :param schedule: Complete schedule, one tuple of doctor IDs per slot.
+        :return: Sum of points of all slots.
+        """
+
         result = 0
 
         for (_, shift), group in zip(self.slots, schedule):
@@ -539,6 +720,12 @@ class Model:
         return result
 
     def label(self, ident):
-        """Text for people: the name, plus the ID if they differ."""
+        """
+        Creates the text shown to people for a doctor.
+
+        :param ident: Doctor ID.
+        :return: The name, followed by the ID if they differ.
+        """
+
         name = self.names[ident]
         return name if name == ident else f"{name} [{ident}]"

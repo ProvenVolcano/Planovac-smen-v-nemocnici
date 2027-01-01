@@ -15,7 +15,12 @@ HELP = ("load <file> | start [processes] [limit N] [timeout seconds] | "
 
 
 def parse_start(text):
-    """Parses the parameters of start, e.g. '4 limit 10 timeout 30'."""
+    """
+    Parses the parameters of the command start.
+
+    :param text: Parameters, e.g. '4 limit 10 timeout 30'.
+    :return: Tuple (number of processes, dictionary with limit and timeout if given).
+    """
 
     parts = text.split()
 
@@ -46,7 +51,13 @@ def parse_start(text):
 
 
 def pick_schedule(computation, text):
-    """From text with a number returns the number and the schedule."""
+    """
+    Finds a schedule by its number.
+
+    :param computation: Computation holding the schedules.
+    :param text: Number of the schedule as text, starting at 1.
+    :return: Tuple (number, schedule).
+    """
 
     number = int(text)
     if not 1 <= number <= len(computation.solutions):
@@ -56,7 +67,13 @@ def pick_schedule(computation, text):
 
 
 def show(model, computation, parameter):
-    """Command show: prints one schedule."""
+    """
+    Handles the command show: prints one schedule.
+
+    :param model: Model of the loaded input.
+    :param computation: Computation holding the schedules.
+    :param parameter: Number of the schedule as text.
+    """
 
     _, schedule = pick_schedule(computation, parameter)
 
@@ -69,7 +86,14 @@ def show(model, computation, parameter):
 
 
 def save(model, computation, parameter):
-    """Command save: saves all schedules, or one by its number."""
+    """
+    Handles the command save: saves all schedules or one of them.
+
+    :param model: Model of the loaded input.
+    :param computation: Computation holding the schedules.
+    :param parameter: File name, optionally followed by a schedule number.
+    :return:
+    """
 
     parts = parameter.split()
     if len(parts) not in (1, 2):
@@ -86,7 +110,12 @@ def save(model, computation, parameter):
 
 
 def change_setting(computation, parameter):
-    """Command set: changes the timeout while running. Value 0 cancels it."""
+    """
+    Handles the command set: changes the timeout while running.
+
+    :param computation: Running computation.
+    :param parameter: Text 'timeout <seconds>', 0 cancels the timeout.
+    """
 
     parts = parameter.split()
     if len(parts) != 2 or parts[0] != "timeout":
@@ -101,6 +130,10 @@ def change_setting(computation, parameter):
 
 
 def main():
+    """
+    Runs the console loop that reads and executes commands.
+    """
+
     data = model = computation = None  # nothing is computed after the start
 
     os.system("")  # turns on ESC sequences in the Windows console

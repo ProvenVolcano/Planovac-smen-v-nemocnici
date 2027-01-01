@@ -2,10 +2,15 @@
 
 
 def solve(model, prefix=(), depth=None, on_node=None):
-    """Yields all valid completions of the prefix up to the given depth.
+    """
+    Generates all valid completions of a prefix by backtracking.
 
-    The prefix must itself be valid (created by this function).
-    on_node() is called in every node; it can stop the search by raising an exception.
+    :param model: Model with slots, domains and rules.
+    :param prefix: Already valid beginning of a schedule.
+    :param depth: Number of slots to fill, None means all of them.
+    :param on_node: Function called in every node; it may raise an exception to stop the
+        search.
+    :return: Tuples of groups, one group per slot.
     """
 
     # Without a given depth all slots are filled.
@@ -17,6 +22,12 @@ def solve(model, prefix=(), depth=None, on_node=None):
     schedule = list(prefix)
 
     def search():
+        """
+        Extends the current schedule by one slot, recursively.
+
+        :return: Tuples of groups, one group per slot.
+        """
+
         if on_node:
             on_node()
 

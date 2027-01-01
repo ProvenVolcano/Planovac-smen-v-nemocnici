@@ -23,7 +23,13 @@ class Stop(Exception):
 
 
 def claim_place(limit, claimed):
-    """Claims the number of the next schedule. Returns None when it is full."""
+    """
+    Claims the number of the next schedule when a limit is set.
+
+    :param limit: Maximum number of schedules.
+    :param claimed: Shared counter with its own lock.
+    :return: The claimed number, or None if the limit is already full.
+    """
 
     # Under a lock, so two processes never claim the same last place.
     with claimed.get_lock():
@@ -35,7 +41,22 @@ def claim_place(limit, claimed):
 
 
 def worker(number, data, tasks, results, running, stop, state, limit, claimed, folder):
-    """Code of one process. Takes tasks from the queue until it gets None."""
+    """
+    Code of one worker process: takes tasks from the queue until it gets None.
+
+    :param number: Index of the worker, starting at 0.
+    :param data: Input data used to build the model.
+    :param tasks: Queue of tasks.
+    :param results: Queue for sending results to the main process.
+    :param running: Event cleared during a pause.
+    :param stop: Event set when all workers have to end.
+    :param state: Shared arrays (nodes, found, task, done).
+    :param limit: Maximum number of schedules, or None.
+    :param claimed: Shared counter used for the limit.
+    :param folder: Folder of the run for the log file.
+    :return: None.
+    """
+
     signal.signal(signal.SIGINT, signal.SIG_IGN)  # only the main process handles Ctrl+C
 
     model = Model(data)  # rule functions cannot be sent, every process builds its own
@@ -47,6 +68,10 @@ def worker(number, data, tasks, results, running, stop, state, limit, claimed, f
     last_report = time.monotonic()
 
     def on_node():
+        """
+        Counts a node and from time to time handles pause, progress log and stop.
+        """
+
         nonlocal last_report
         nodes[number] += 1
 
@@ -113,7 +138,14 @@ class Computation:
     """One run of the search. Lives in the main process."""
 
     def __init__(self, data, count, limit=None, timeout=None):
-        """Prepares tasks, starts the processes and the collector thread."""
+        """
+        Prepares tasks and starts the processes and the collector thread.
+
+        :param data: Input data.
+        :param count: Number of worker processes.
+        :param limit: Maximum number of schedules, or None.
+        :param timeout: Time limit in seconds, or None.
+        """
 
         self.limit, self.timeout = limit, timeout
         self.timed_out = False
@@ -139,7 +171,12 @@ class Computation:
         self.collector.start()
 
     def _prepare_prefixes(self, count):
-        """Deepens the schedule beginnings until there are enough tasks to balance."""
+        """
+        Deepens the schedule beginnings until there are enough tasks.
+
+        :param count: Number of worker processes.
+        :return: Tuple (list of prefixes, their depth).
+        """
 
         for depth in range(1, len(self.model.slots) + 1):
             prefixes = list(solve(self.model, depth=depth))
@@ -149,7 +186,13 @@ class Computation:
         return prefixes, depth
 
     def _create_log(self, data, count, depth):
-        """Creates the run folder, stores the input there and logs the start."""
+        """
+        Creates the run folder, stores the input there and logs the start.
+
+        :param data: Input data.
+        :param count: Number of worker processes.
+        :param depth: Depth of the prefixes.
+        """
 
         self.folder = ROOT / new_name()
         self.log = Logger(self.folder / "main.log")
@@ -163,7 +206,13 @@ class Computation:
                  timeout=self.timeout, tasks=self.task_count, depth=depth)
 
     def _create_processes(self, data, count, prefixes):
-        """Creates queues, shared objects and (not yet started) processes."""
+        """
+        Creates queues, shared objects and not yet started processes.
+
+        :param data: Input data.
+        :param count: Number of worker processes.
+        :param prefixes: Beginnings of schedules used as tasks.
+        """
 
         ctx = mp.get_context("spawn")  # same behaviour on Windows and Linux
 
@@ -190,7 +239,9 @@ class Computation:
             self.processes.append(process)
 
     def _collect(self):
-        """Thread of the main process: takes results so the queue does not fill up."""
+        """
+        Runs in the collector thread and takes results until all workers end.
+        """
 
         remaining = len(self.processes)  # processes that have not reported yet
         redrawn = time.monotonic()
@@ -221,7 +272,11 @@ class Computation:
         self._finish()
 
     def set_timeout(self, timeout):
-        """Changes the timeout of a running computation. None means no time limit."""
+        """
+        Changes the timeout of a running computation.
+
+        :param timeout: New limit in seconds of computation time, None means no limit.
+        """
 
         if self.stop_event.is_set():
             raise ValueError("The computation is ending, the timeout cannot be changed.")
@@ -230,6 +285,10 @@ class Computation:
         self.log("timeout_changed", timeout=timeout, elapsed=round(self.duration(), 1))
 
     def _watch_timeout(self):
+        """
+        Stops the computation when the timeout has passed.
+        """
+
         timeout = self.timeout  # a copy: the main thread may be changing it
         if not timeout or self.status != "running" or self.stop_event.is_set():
             return
@@ -240,7 +299,9 @@ class Computation:
             self.stop_event.set()
 
     def _end_after_crash(self):
-        """A process crashed: ends the others too."""
+        """
+        Ends the remaining processes after one of them crashed.
+        """
 
         self.status = "error: a process crashed"
         self.log("process_crashed",
@@ -250,7 +311,9 @@ class Computation:
         self._announce(self.status)
 
     def _finish(self):
-        """All processes reported: sorts the results and sets the final status."""
+        """
+        Sorts the results and sets the final status.
+        """
 
         for process in self.processes:
             process.join()
@@ -277,38 +340,72 @@ class Computation:
                        f"in {self.elapsed:.1f} s")
 
     def status_line(self):
-        """Short status on one line."""
+        """
+        Creates a short status of the computation.
+
+        :return: The status as one line of text.
+        """
+
         task, done = self.worker_state[2], self.worker_state[3]
         busy = sum(1 for t in task if t)
         return (f"[{self.status} {self.duration():.0f} s | tasks {sum(done)}/{self.task_count}"
                 f" | schedules {self.found_count()} | processes {busy}/{len(self.processes)}]")
 
     def _redraw(self):
-        """Rewrites the line above the prompt and puts the cursor back."""
+        """
+        Rewrites the status line above the prompt and restores the cursor.
+        """
+
         # ESC 7 saves the cursor, ESC[1A goes up, ESC[2K clears the line, ESC 8 returns.
         print(f"\x1b7\x1b[1A\r\x1b[2K{self.status_line()}\x1b8", end="", flush=True)
 
     def _announce(self, text):
-        """Message from the background thread."""
+        """
+        Prints a message from the background thread.
+
+        :param text: Message to print.
+        """
+
         # Print the prompt again only if the main thread is waiting in input().
         prompt = "> " if self.awaiting_input.is_set() else ""
         # flush: otherwise the text may stay in the buffer until the next command.
         print(f"\n[{text}]\n{prompt}", end="", flush=True)
 
     def found_count(self):
+        """
+        Counts the schedules found by all workers.
+
+        :return: Number of schedules.
+        """
+
         return sum(self.worker_state[1])
 
     def is_active(self):
+        """
+        Tells whether the computation has not ended yet.
+
+        :return: True if it is running or paused, otherwise False.
+        """
+
         return self.status in ("running", "paused")
 
     def duration(self):
-        """Pure computation time without pauses."""
+        """
+        Measures the computation time without pauses.
+
+        :return: Time in seconds.
+        """
+
         with self.lock:
             if self.status == "running":
                 return self.elapsed + time.monotonic() - self.since
             return self.elapsed
 
     def pause(self):
+        """
+        Pauses the workers.
+        """
+
         with self.lock:
             if self.status == "running" and not self.stop_event.is_set():
                 self.running.clear()
@@ -317,6 +414,10 @@ class Computation:
                 self.log("pause")
 
     def resume(self):
+        """
+        Resumes paused workers.
+        """
+
         with self.lock:
             if self.status == "paused":
                 self.since = time.monotonic()
@@ -325,6 +426,10 @@ class Computation:
                 self.log("resume")
 
     def print_status(self):
+        """
+        Prints the state of the computation and of every worker.
+        """
+
         nodes, found, task, done = self.worker_state
         print(f"Status: {self.status}, time {self.duration():.1f} s, "
               f"tasks {sum(done)}/{self.task_count}, schedules {self.found_count()}")
@@ -336,12 +441,20 @@ class Computation:
                   f"nodes {nodes[i]}, schedules {found[i]}")
 
     def _kill(self):
+        """
+        Terminates the processes that are still alive.
+        """
+
         for process in self.processes:
             if process.is_alive():
                 self.log("forced_termination", process_pid=process.pid)
                 process.terminate()
 
     def shutdown(self):
+        """
+        Stops the computation and ends all its processes.
+        """
+
         if self.is_active():
             self.log("stopped_by_user", to_disk=True)
         self.stop_event.set()

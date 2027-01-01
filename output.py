@@ -7,7 +7,14 @@ HEADER = ["schedule", "date", "day", "shift", "doctors"]
 
 
 def save_csv(path, model, solutions, first_number=1):
-    """Writes schedules to CSV, one row per shift."""
+    """
+    Writes schedules to a new CSV file, one row per shift.
+
+    :param path: Path of the file, which must not exist yet.
+    :param model: Model the schedules belong to.
+    :param solutions: List of schedules to write.
+    :param first_number: Number given to the first written schedule.
+    """
 
     # "x" never overwrites a file, "utf-8-sig" and semicolon suit the Czech Excel.
     with open(path, "x", encoding="utf-8-sig", newline="") as file:

@@ -32,7 +32,11 @@ TEMPLATE = {
 
 
 def create_template(path):
-    """Writes the template into a new file."""
+    """
+    Writes the empty input template into a new file.
+
+    :param path: Path of the file, which must not exist yet.
+    """
 
     if not path:
         raise ValueError("Usage: template <file>")

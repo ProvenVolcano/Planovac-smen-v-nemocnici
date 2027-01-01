@@ -6,7 +6,12 @@ OPTIONAL_KEYS = {"certifications", "preferences"}
 
 
 def load_config(path):
-    """Loads a JSON file and checks its basic structure."""
+    """
+    Loads a JSON input file and checks its basic structure.
+
+    :param path: Path of the input file.
+    :return: Dictionary with the loaded input data.
+    """
 
     with open(path, encoding="utf-8") as file:
         data = json.load(file)
