@@ -10,7 +10,7 @@ from sablona import vytvor_sablonu
 from vystup import uloz
 
 NAPOVEDA = ("load <soubor> | start [počet procesů] [limit N] [timeout sekundy] | "
-            "status | pause | resume | stop | restart | "
+            "status | pause | resume | stop | restart | set timeout <sekundy> | "
             "show <číslo> | save <soubor> [číslo] | template <soubor> | exit")
 
 
@@ -83,6 +83,21 @@ def uloz_rozpisy(model, vypocet, parametr):
 
     uloz(casti[0], model, vybrane, prvni)
     print(f"Uloženo {len(vybrane)} z {vypocet.nalezeno()} rozpisů.")
+
+
+def nastav(vypocet, parametr):
+    """Příkaz set: za běhu změní timeout. Hodnota 0 ho zruší."""
+
+    casti = parametr.split()
+    if len(casti) != 2 or casti[0] != "timeout":
+        raise ValueError("Použití: set timeout <sekundy>, 0 timeout zruší")
+
+    sekundy = float(casti[1])
+    if not sekundy >= 0:
+        raise ValueError("Timeout nesmí být záporný.")
+
+    vypocet.nastav_timeout(sekundy or None)
+    print(f"Timeout: {sekundy} s" if sekundy else "Timeout zrušen.")
 
 
 def main():
@@ -162,6 +177,13 @@ def main():
                     vypocet.ukonci()
                     vypocet.sberac.join(timeout=10)  # počkat na seřazení výsledků
                     print(f"Stav: {vypocet.stav}")
+
+                case "set":
+                    if not bezi:
+                        print("Žádný výpočet neběží.")
+                        continue
+
+                    nastav(vypocet, parametr)
 
                 case "status":
                     vypocet.vypis_stav()

@@ -220,11 +220,21 @@ class Vypocet:
 
         self._dokonci()
 
+    def nastav_timeout(self, timeout):
+        """Změní timeout běžícího výpočtu. None znamená bez časového limitu."""
+
+        if self.stop.is_set():
+            raise ValueError("Výpočet už končí, timeout nelze změnit.")
+
+        self.timeout = timeout  # sběrací vlákno si novou hodnotu přečte samo
+        self.zaznam("zmena_timeoutu", timeout=timeout, uplynulo=round(self.doba(), 1))
+
     def _hlidej_timeout(self):
-        if not self.timeout or self.stav != "běží" or self.stop.is_set():
+        timeout = self.timeout  # kopie: hlavní vlákno ho může právě měnit
+        if not timeout or self.stav != "běží" or self.stop.is_set():
             return
 
-        if self.doba() >= self.timeout:
+        if self.doba() >= timeout:
             self.vyprsel = True
             self.zaznam("timeout")
             self.stop.set()
